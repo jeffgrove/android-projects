@@ -13,8 +13,8 @@ android {
         applicationId = "com.jeffgrove.jeepdashboard"
         minSdk = 31
         targetSdk = 37
-        versionCode = 202
-        versionName = "2.02"
+        versionCode = 203
+        versionName = "2.03"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }

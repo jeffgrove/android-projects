@@ -5,6 +5,7 @@ import android.app.Application
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -13,6 +14,7 @@ import androidx.activity.viewModels
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -26,17 +28,20 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.view.WindowCompat
 import androidx.lifecycle.AndroidViewModel
 import com.jeffgrove.jeepdashboard.ui.theme.JeepDashboardTheme
 import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
 
 class MainActivity : ComponentActivity() {
-    private val model: BluetoothTestModel by viewModels()
+    private val model: BluetoothDashboardModel by viewModels()
 
     private val permissionLauncher =
         registerForActivityResult(ActivityResultContracts.RequestPermission()) {
@@ -46,7 +51,6 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
-
         WindowCompat.getInsetsController(window, window.decorView).apply {
             isAppearanceLightStatusBars = false
             isAppearanceLightNavigationBars = false
@@ -60,31 +64,47 @@ class MainActivity : ComponentActivity() {
             }
         }
     }
+
+    override fun onStop() {
+        super.onStop()
+        // Retain a connection across rotation, but don't poll indefinitely in
+        // the background with the screen off or another app in the foreground.
+        if (!isChangingConfigurations) model.disconnect()
+    }
 }
 
-/**
- * Holds the test result across screen rotations.
- * Bluetooth I/O executes off the main/UI thread.
- */
-class BluetoothTestModel(application: Application) : AndroidViewModel(application) {
+data class Reading(
+    val value: String = "—",
+    val detail: String = "",
+    val valid: Boolean = false
+)
+
+class BluetoothDashboardModel(application: Application) : AndroidViewModel(application) {
     private val bluetooth = ObdBluetooth(application)
     private val executor = Executors.newSingleThreadExecutor()
     private val mainHandler = Handler(Looper.getMainLooper())
+    private val stopRequested = AtomicBoolean(false)
+
+    @Volatile private var activeSession: ObdSession? = null
     private var cleared = false
 
     var permissionGranted by mutableStateOf(false)
         private set
-
     var devices by mutableStateOf<List<PairedDevice>>(emptyList())
         private set
-
+    var selected by mutableStateOf<PairedDevice?>(null)
+        private set
     var status by mutableStateOf("")
         private set
-
-    var result by mutableStateOf("")
+    var identification by mutableStateOf("")
         private set
-
     var busy by mutableStateOf(false)
+        private set
+    var connected by mutableStateOf(false)
+        private set
+    var stopping by mutableStateOf(false)
+        private set
+    var readings by mutableStateOf<Map<LiveField, Reading>>(emptyMap())
         private set
 
     init {
@@ -93,10 +113,10 @@ class BluetoothTestModel(application: Application) : AndroidViewModel(applicatio
 
     fun refreshDevices() {
         if (busy) return
-
         permissionGranted = bluetooth.hasPermission()
+        val previousAddress = selected?.address
+        selected = null
         devices = emptyList()
-        result = ""
 
         if (!permissionGranted) {
             status = "Bluetooth permission required."
@@ -105,6 +125,7 @@ class BluetoothTestModel(application: Application) : AndroidViewModel(applicatio
 
         try {
             devices = bluetooth.pairedDevices()
+            selected = devices.firstOrNull { it.address == previousAddress }
             status = if (devices.isEmpty()) {
                 "No paired devices. Pair the OBDLink in Android Bluetooth settings."
             } else {
@@ -115,33 +136,130 @@ class BluetoothTestModel(application: Application) : AndroidViewModel(applicatio
         }
     }
 
-    fun test(device: PairedDevice) {
+    fun select(device: PairedDevice) {
         if (busy) return
+        selected = device
+        status = "Selected: ${device.name}"
+    }
 
+    fun connect() {
+        val device = selected ?: return
+        if (busy) return
+        stopRequested.set(false)
         busy = true
-        result = ""
+        stopping = false
+        connected = false
+        identification = ""
+        readings = emptyMap()
         status = "Connecting to ${device.name}..."
 
         executor.execute {
+            var session: ObdSession? = null
+            var finalStatus = "Disconnected."
             try {
-                val response = bluetooth.identify(device.address) {
-                    post {
-                        status = "Bluetooth connected. Sending ATI..."
+                val link = bluetooth.session(device.address)
+                session = link
+                activeSession = link
+                if (!stopRequested.get()) {
+                    link.connect()
+                    postLive { status = "Bluetooth connected. Initializing Jeep CAN..." }
+                    val id = link.initialize()
+                    postLive {
+                        identification = id
+                        status = "Discovering supported engine PIDs..."
                     }
-                }
-
-                post {
-                    status = "ATI response received. Test connection closed."
-                    result = response
-                    busy = false
+                    val supported = link.discoverSupportedPids()
+                    val fields = LiveField.values().filter { it.pid == null || requireNotNull(it.pid) in supported }
+                    val initial = LiveField.values().associateWith {
+                        if (it in fields) Reading(detail = "Waiting for data")
+                        else Reading(detail = "Not supported by PCM")
+                    }
+                    postLive {
+                        connected = true
+                        readings = initial
+                        status = "Connected — polling vehicle data"
+                    }
+                    poll(link, fields)
                 }
             } catch (e: Exception) {
+                if (!stopRequested.get()) {
+                    finalStatus = "Connection ended: ${e.message ?: e.javaClass.simpleName}"
+                }
+            } finally {
+                session?.close()
+                activeSession = null
+                val message = finalStatus
                 post {
-                    status = "Test failed: ${e.message ?: e.javaClass.simpleName}"
+                    status = if (stopRequested.get()) "Disconnected." else message
                     busy = false
+                    stopping = false
+                    connected = false
+                    // Never display old measurements as live after a disconnect.
+                    readings = emptyMap()
                 }
             }
         }
+    }
+
+    private fun poll(link: ObdSession, fields: List<LiveField>) {
+        val nextDue = mutableMapOf<LiveField, Long>()
+        val rejected = mutableSetOf<LiveField>()
+        while (!stopRequested.get()) {
+            for (field in fields) {
+                if (stopRequested.get()) return
+                if (field in rejected) continue
+                if (SystemClock.elapsedRealtime() < (nextDue[field] ?: 0L)) continue
+
+                val reply = if (field == LiveField.TRANSMISSION) {
+                    link.readTransmission()
+                } else {
+                    link.readStandard(field)
+                }
+                var interval = field.intervalMs
+                val reading: Reading
+                if (field == LiveField.TRANSMISSION) {
+                    val result = ObdProtocol.transmission(reply)
+                    val raw = result.raw
+                    reading = when {
+                        raw != null -> Reading(field.format(raw), valid = true)
+                        result.explicitlyRejected -> {
+                            // As in V1, stop sending an explicitly refused DID.
+                            rejected.add(field)
+                            Reading(detail = "TCM rejected request: NRC %02X".format(result.negativeCode))
+                        }
+                        else -> {
+                            interval = 30000
+                            Reading(detail = replySummary(reply))
+                        }
+                    }
+                } else {
+                    val data = ObdProtocol.standardData(reply, requireNotNull(field.pid), field.dataBytes)
+                    reading = if (data == null) {
+                        Reading(detail = replySummary(reply))
+                    } else {
+                        Reading(field.format(ObdProtocol.unsigned(data)), valid = true)
+                    }
+                }
+                nextDue[field] = SystemClock.elapsedRealtime() + interval
+                postLive { readings = readings + (field to reading) }
+            }
+            Thread.sleep(50)
+        }
+    }
+
+    private fun replySummary(reply: String): String =
+        "No valid reply: " + reply.replace('\n', ' ').take(100)
+
+    fun disconnect() {
+        if (!busy || stopping) return
+        stopping = true
+        connected = false
+        status = "Disconnecting..."
+        readings = emptyMap()
+        stopRequested.set(true)
+        // Closing the socket interrupts connect/read. Keep Connect disabled
+        // until the previous worker has finished and released its resources.
+        activeSession?.close()
     }
 
     private fun post(action: () -> Unit) {
@@ -150,8 +268,14 @@ class BluetoothTestModel(application: Application) : AndroidViewModel(applicatio
         }
     }
 
+    private fun postLive(action: () -> Unit) = post {
+        if (!stopRequested.get()) action()
+    }
+
     override fun onCleared() {
         cleared = true
+        stopRequested.set(true)
+        activeSession?.close()
         executor.shutdownNow()
         mainHandler.removeCallbacksAndMessages(null)
         super.onCleared()
@@ -159,10 +283,7 @@ class BluetoothTestModel(application: Application) : AndroidViewModel(applicatio
 }
 
 @Composable
-fun Dashboard(
-    model: BluetoothTestModel,
-    requestPermission: () -> Unit
-) {
+fun Dashboard(model: BluetoothDashboardModel, requestPermission: () -> Unit) {
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -180,46 +301,69 @@ fun Dashboard(
 
         Text(
             text = model.status,
-            color = Color.White,
+            color = if (model.connected) Color(0xFF81C995) else Color.White,
             fontSize = 18.sp
         )
 
-        if (!model.permissionGranted) {
-            TestButton("Allow Bluetooth access", onClick = requestPermission)
-        } else {
-            TestButton(
-                label = "Refresh paired devices",
-                enabled = !model.busy,
-                onClick = model::refreshDevices
-            )
-
-            model.devices.forEach { device ->
-                TestButton(
-                    label = "${device.name}\n${device.address}",
-                    enabled = !model.busy,
-                    onClick = { model.test(device) }
-                )
-            }
+        if (model.identification.isNotEmpty()) {
+            Text(model.identification, color = Color.LightGray, fontSize = 16.sp)
         }
 
-        if (model.result.isNotEmpty()) {
-            Text(
-                text = "ATI response:",
-                color = Color.White,
-                fontSize = 18.sp
-            )
+        if (!model.permissionGranted) {
+            DashboardButton("Allow Bluetooth access", onClick = requestPermission)
+        } else if (model.busy) {
+            DashboardButton("Disconnect", enabled = !model.stopping, onClick = model::disconnect)
+        } else {
+            DashboardButton("Refresh paired devices", onClick = model::refreshDevices)
+            model.devices.forEach { device ->
+                val prefix = if (device == model.selected) "Selected: " else ""
+                DashboardButton(
+                    label = "$prefix${device.name}\n${device.address}",
+                    onClick = { model.select(device) }
+                )
+            }
+            DashboardButton("Connect", enabled = model.selected != null, onClick = model::connect)
+        }
 
-            Text(
-                text = model.result,
-                color = Color(0xFF81C995),
-                fontSize = 22.sp
-            )
+        LiveField.values().forEach { field ->
+            val reading = model.readings[field] ?: Reading()
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(Color(0xFF161616))
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        field.label,
+                        modifier = Modifier.weight(1f),
+                        fontSize = 18.sp,
+                        color = Color.White
+                    )
+                    Text(
+                        reading.value,
+                        fontSize = 22.sp,
+                        textAlign = TextAlign.End,
+                        color = if (reading.valid) Color(0xFF81C995) else Color.LightGray
+                    )
+                }
+                if (reading.detail.isNotEmpty()) {
+                    Text(
+                        reading.detail,
+                        modifier = Modifier.padding(horizontal = 12.dp),
+                        color = Color.LightGray,
+                        fontSize = 14.sp
+                    )
+                }
+            }
         }
     }
 }
 
 @Composable
-private fun TestButton(
+private fun DashboardButton(
     label: String,
     enabled: Boolean = true,
     onClick: () -> Unit
