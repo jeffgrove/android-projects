@@ -27,6 +27,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -42,10 +43,16 @@ import java.util.concurrent.atomic.AtomicBoolean
 
 class MainActivity : ComponentActivity() {
     private val model: BluetoothDashboardModel by viewModels()
+    private val sensorModel: DeviceSensorModel by viewModels()
 
     private val permissionLauncher =
         registerForActivityResult(ActivityResultContracts.RequestPermission()) {
             model.refreshDevices()
+        }
+
+    private val locationPermissionLauncher =
+        registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
+            sensorModel.refreshGps()
         }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -58,8 +65,53 @@ class MainActivity : ComponentActivity() {
 
         setContent {
             JeepDashboardTheme {
-                Dashboard(model) {
-                    permissionLauncher.launch(Manifest.permission.BLUETOOTH_CONNECT)
+                var showSensors by rememberSaveable { mutableStateOf(false) }
+                Column(
+                    modifier = Modifier.fillMaxSize().background(Color.Black).safeDrawingPadding()
+                ) {
+                    Text(
+                        text = "Jeep Dashboard v${BuildConfig.VERSION_NAME}",
+                        color = Color.White, fontSize = 24.sp,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Button(
+                            onClick = { showSensors = false },
+                            modifier = Modifier.weight(1f),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = if (showSensors) Color(0xFF303030) else Color(0xFF285A8E),
+                                contentColor = Color.White
+                            )
+                        ) { Text("Vehicle data") }
+                        Button(
+                            onClick = { showSensors = true },
+                            modifier = Modifier.weight(1f),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = if (showSensors) Color(0xFF285A8E) else Color(0xFF303030),
+                                contentColor = Color.White
+                            )
+                        ) { Text("Device sensors") }
+                    }
+                    if (showSensors) {
+                        DeviceSensorScreen(
+                            activity = this@MainActivity,
+                            model = sensorModel,
+                            requestLocationPermission = {
+                                locationPermissionLauncher.launch(arrayOf(
+                                    Manifest.permission.ACCESS_FINE_LOCATION,
+                                    Manifest.permission.ACCESS_COARSE_LOCATION
+                                ))
+                            },
+                            modifier = Modifier.weight(1f)
+                        )
+                    } else {
+                        Dashboard(model) {
+                            permissionLauncher.launch(Manifest.permission.BLUETOOTH_CONNECT)
+                        }
+                    }
                 }
             }
         }
@@ -288,17 +340,10 @@ fun Dashboard(model: BluetoothDashboardModel, requestPermission: () -> Unit) {
         modifier = Modifier
             .fillMaxSize()
             .background(Color.Black)
-            .safeDrawingPadding()
             .verticalScroll(rememberScrollState())
             .padding(24.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        Text(
-            text = "Jeep Dashboard v${BuildConfig.VERSION_NAME}",
-            color = Color.White,
-            fontSize = 28.sp
-        )
-
         Text(
             text = model.status,
             color = if (model.connected) Color(0xFF81C995) else Color.White,
