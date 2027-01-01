@@ -32,8 +32,8 @@ class ObdProtocolTest {
     @Test
     fun standardUnitConversion() {
         assertEquals("62.1 mph", LiveField.SPEED.format(100))
-        assertEquals("194 °F", LiveField.COOLANT.format(130))
-        assertEquals("68 °F", LiveField.INTAKE.format(60))
+        assertEquals("194 F", LiveField.COOLANT.format(130))
+        assertEquals("68 F", LiveField.INTAKE.format(60))
         assertEquals("100.0 %", LiveField.LOAD.format(255))
         assertEquals("0.0 %", LiveField.THROTTLE.format(0))
         assertEquals("14.00 V", LiveField.VOLTAGE.format(14000))
@@ -43,7 +43,7 @@ class ObdProtocolTest {
     fun transmissionUsesVerifiedTcmDidAndFormula() {
         val positive = ObdProtocol.transmission("7E9 04 62 04 FE 78")
         assertEquals(120, positive.raw)
-        assertEquals("176 °F", LiveField.TRANSMISSION.format(requireNotNull(positive.raw)))
+        assertEquals("176 F", LiveField.TRANSMISSION.format(requireNotNull(positive.raw)))
         assertFalse(positive.explicitlyRejected)
         assertNull(ObdProtocol.transmission("7E8 04 62 04 FE 78").raw)
         assertNull(ObdProtocol.transmission("7E9 04 62 04 FF 78").raw)

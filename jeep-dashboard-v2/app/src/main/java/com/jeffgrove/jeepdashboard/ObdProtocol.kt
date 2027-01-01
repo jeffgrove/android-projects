@@ -36,7 +36,7 @@ enum class LiveField(
         val format = when (this) {
             RPM -> "%.0f rpm"
             SPEED -> "%.1f mph"
-            COOLANT, INTAKE, TRANSMISSION -> "%.0f °F"
+            COOLANT, INTAKE, TRANSMISSION -> "%.0f F"
             LOAD, THROTTLE -> "%.1f %%"
             VOLTAGE -> "%.2f V"
             OIL -> "%.0f psi"

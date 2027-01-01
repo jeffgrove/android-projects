@@ -84,8 +84,8 @@ private fun GpsPanel(model: DeviceSensorModel, requestPermission: () -> Unit) {
         SensorRow("Satellites Reported", model.satellites?.toString() ?: "—")
         SensorRow("Satellites Used In Fix", model.usedSatellites?.toString() ?: "—")
         Text(model.gnssStatus, color = Color.LightGray, fontSize = 13.sp)
-        SensorRow("Latitude", fix?.let { number("%.6f°", it.latitude) } ?: "—")
-        SensorRow("Longitude", fix?.let { number("%.6f°", it.longitude) } ?: "—")
+        SensorRow("Latitude", fix?.let { number("%.6f deg", it.latitude) } ?: "—")
+        SensorRow("Longitude", fix?.let { number("%.6f deg", it.longitude) } ?: "—")
         SensorRow("Horizontal Accuracy", fix?.horizontalAccuracyM?.let {
             number("± %.1f m", it)
         } ?: "—")
@@ -94,7 +94,7 @@ private fun GpsPanel(model: DeviceSensorModel, requestPermission: () -> Unit) {
             number("± %.1f m", it)
         } ?: "—")
         SensorRow("Ground Speed", fix?.speedMps?.let { number("%.1f mph", it * 2.236936292) } ?: "—")
-        SensorRow("Course Over Ground", fix?.bearingDegrees?.let { number("%.1f°", it) } ?: "—")
+        SensorRow("Course Over Ground", fix?.bearingDegrees?.let { number("%.1f deg", it) } ?: "—")
         SensorRow("Fix Age", model.fixAgeSeconds?.let { "${it}s" } ?: "—")
     }
 }
@@ -159,7 +159,7 @@ private fun AngleValue(label: String, value: Double?, detail: String, modifier: 
     ) {
         Text(label, fontSize = 14.sp, color = Color.LightGray)
         Text(
-            value?.takeIf { it.isFinite() }?.let { number("%+.1f°", it) } ?: "—",
+            value?.takeIf { it.isFinite() }?.let { number("%+.1f deg", it) } ?: "—",
             color = green, fontSize = 25.sp
         )
         Text(detail, color = Color.LightGray, fontSize = 11.sp)

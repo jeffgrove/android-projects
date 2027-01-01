@@ -15,8 +15,8 @@ enum class GaugeSpec(
     val maximum: Double,
     val tick: Double
 ) {
-    COOLANT("Coolant Temp", "°F", LiveField.COOLANT, 100.0, 210.0, 260.0, 10.0),
-    TRANSMISSION("Transmission Temp", "°F", LiveField.TRANSMISSION, 80.0, 185.0, 260.0, 10.0),
+    COOLANT("Coolant Temp", "F", LiveField.COOLANT, 100.0, 210.0, 260.0, 10.0),
+    TRANSMISSION("Transmission Temp", "F", LiveField.TRANSMISSION, 80.0, 185.0, 260.0, 10.0),
     OIL("Oil Pressure", "psi", LiveField.OIL, 0.0, 30.0, 80.0, 5.0),
     VOLTAGE("Battery Voltage", "V", LiveField.VOLTAGE, 10.0, 14.0, 16.0, 0.5);
 
@@ -30,8 +30,6 @@ enum class GaugeSpec(
         val normal = GaugeZone.NORMAL
         val caution = GaugeZone.CAUTION
         val critical = GaugeZone.CRITICAL
-        if ((this == OIL || this == VOLTAGE) && (rpm == null || rpm <= 0))
-            return listOf(band(minimum, maximum, neutral))
         return when (this) {
             COOLANT -> listOf(band(100.0, 190.0, neutral), band(190.0, 235.0, normal),
                 band(235.0, 248.0, caution), band(248.0, 260.0, critical))
@@ -49,6 +47,10 @@ enum class GaugeSpec(
 
     fun zone(value: Double?, rpm: Double?): GaugeZone {
         if (value == null || !value.isFinite()) return GaugeZone.NEUTRAL
+        // Suppress engine-running warnings when RPM is missing or the engine is off.
+        // The static reference bands remain visible in both cases.
+        if ((this == OIL || this == VOLTAGE) && (rpm == null || !rpm.isFinite() || rpm <= 0))
+            return GaugeZone.NEUTRAL
         return bands(rpm).let { bands ->
             val v = value.coerceIn(minimum, maximum)
             bands.firstOrNull { v >= it.lower && v < it.upper }?.zone ?: bands.last().zone

@@ -27,6 +27,7 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.SpanStyle
@@ -34,7 +35,6 @@ import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.withStyle
-import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.delay
@@ -86,7 +86,7 @@ fun DashboardShell(
     val openConnection = { diagnostic = "Vehicle Data"; page = "Diagnostics" }
 
     Column(Modifier.fillMaxSize().background(background).safeDrawingPadding()) {
-        Row(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 6.dp),
+        Row(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 3.dp),
             verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
                 Text("Jeep Dashboard", color = primaryText, fontSize = 22.sp, fontWeight = FontWeight.SemiBold)
@@ -172,10 +172,22 @@ private fun MainInstruments(
     val rpm = vehicle.number(LiveField.RPM, now)
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val wide = maxWidth >= 600.dp
-        val gaugeHeight = if (wide) minOf(260.dp, maxOf(218.dp, (maxHeight - 450.dp) / 2f)) else 180.dp
+        val maxGaugeHeight = if (wide) 218.dp else 166.dp
         val valueSize = if (wide) 50 else 34
-        Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 12.dp, vertical = 4.dp),
-            verticalArrangement = Arrangement.spacedBy(9.dp)) {
+        // On a tablet, measure all non-gauge rows first and share the remaining
+        // space between the two gauge rows. Do not push the Trip Summary off-screen.
+        // Very short windows (including landscape) and large accessibility fonts
+        // retain scrolling rather than compressing the gauges past readability.
+        val fontScale = LocalDensity.current.fontScale
+        val fitHeight = (if (wide) 746 else 690).dp + ((fontScale - 1f).coerceAtLeast(0f) * 240f).dp
+        val fitDashboard = maxHeight >= fitHeight
+        val columnModifier = if (fitDashboard) Modifier.fillMaxSize()
+            else Modifier.fillMaxSize().verticalScroll(rememberScrollState())
+        Column(columnModifier.padding(horizontal = 12.dp, vertical = 3.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            val gaugeRowModifier = if (fitDashboard)
+                Modifier.fillMaxWidth().weight(1f, fill = false).heightIn(max = maxGaugeHeight)
+            else Modifier.fillMaxWidth().height(maxGaugeHeight)
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Button(onClick = {
                     when {
@@ -186,7 +198,8 @@ private fun MainInstruments(
                             if (vehicle.selected != null) vehicle.connect() else openConnection()
                         }
                     }
-                }, enabled = !vehicle.stopping, modifier = Modifier.weight(1f),
+                }, enabled = !vehicle.stopping, modifier = Modifier.weight(1f).heightIn(min = 48.dp),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
                     colors = ButtonDefaults.buttonColors(
                         containerColor = if (vehicle.connected) surface else Color(0xFF285A8E), contentColor = primaryText)) {
                     Text(when {
@@ -196,7 +209,7 @@ private fun MainInstruments(
                         else -> "Connect"
                     })
                 }
-                TripAction(runtime, Modifier.weight(1f))
+                TripAction(runtime, Modifier.weight(1f), compact = true)
             }
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 InstrumentValue("Speed", speed?.let { fmt("%.1f", it) } ?: "—", "mph", valueSize, wide, Modifier.weight(1.2f))
@@ -205,16 +218,16 @@ private fun MainInstruments(
                     "ft", if (wide) 44 else 29, wide, Modifier.weight(1.2f))
             }
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                InstrumentValue("Pitch", "—°", "", if (wide) 34 else 26, wide, Modifier.weight(1f), attitude = true)
-                InstrumentValue("Roll", "—°", "", if (wide) 34 else 26, wide, Modifier.weight(1f), attitude = true)
+                InstrumentValue("Pitch", "—", "deg", if (wide) 34 else 26, wide, Modifier.weight(1f), attitude = true)
+                InstrumentValue("Roll", "—", "deg", if (wide) 34 else 26, wide, Modifier.weight(1f), attitude = true)
             }
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(9.dp)) {
-                GaugeCard(GaugeSpec.COOLANT, vehicle.number(LiveField.COOLANT, now), rpm, gaugeHeight, wide, Modifier.weight(1f))
-                GaugeCard(GaugeSpec.TRANSMISSION, vehicle.number(LiveField.TRANSMISSION, now), rpm, gaugeHeight, wide, Modifier.weight(1f))
+            Row(gaugeRowModifier, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                GaugeCard(GaugeSpec.COOLANT, vehicle.number(LiveField.COOLANT, now), rpm, wide, Modifier.weight(1f).fillMaxHeight())
+                GaugeCard(GaugeSpec.TRANSMISSION, vehicle.number(LiveField.TRANSMISSION, now), rpm, wide, Modifier.weight(1f).fillMaxHeight())
             }
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(9.dp)) {
-                GaugeCard(GaugeSpec.OIL, vehicle.number(LiveField.OIL, now), rpm, gaugeHeight, wide, Modifier.weight(1f))
-                GaugeCard(GaugeSpec.VOLTAGE, vehicle.number(LiveField.VOLTAGE, now), rpm, gaugeHeight, wide, Modifier.weight(1f))
+            Row(gaugeRowModifier, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                GaugeCard(GaugeSpec.OIL, vehicle.number(LiveField.OIL, now), rpm, wide, Modifier.weight(1f).fillMaxHeight())
+                GaugeCard(GaugeSpec.VOLTAGE, vehicle.number(LiveField.VOLTAGE, now), rpm, wide, Modifier.weight(1f).fillMaxHeight())
             }
             TripSummary(runtime.trip, wide)
             if (runtime.tripNotice.isNotBlank()) Text(runtime.tripNotice, color = secondaryText, fontSize = 14.sp)
@@ -225,16 +238,18 @@ private fun MainInstruments(
 @Composable
 private fun InstrumentValue(label: String, value: String, unit: String, size: Int, wide: Boolean, modifier: Modifier,
                             attitude: Boolean = false) {
-    Column(modifier.instrumentTile().heightIn(min = if (attitude) 66.dp else if (wide) 106.dp else 88.dp)
-        .padding(horizontal = 4.dp, vertical = 7.dp),
+    Column(modifier.instrumentTile().heightIn(min = if (attitude) 60.dp else if (wide) 90.dp else 76.dp)
+        .padding(horizontal = 4.dp, vertical = 4.dp),
         horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
         val title = buildAnnotatedString {
             withStyle(SpanStyle(fontWeight = FontWeight.Bold)) { append(label) }
             if (unit.isNotEmpty()) withStyle(SpanStyle(fontWeight = FontWeight.Normal, color = secondaryText)) { append(" ($unit)") }
         }
-        Text(title, color = primaryText, fontSize = (if (wide) 19 else 14).sp, maxLines = 1)
+        Text(title, color = primaryText, fontSize = (if (wide) 19 else 14).sp,
+            lineHeight = (if (wide) 22 else 18).sp, maxLines = 1)
         Text(value, color = if (value.startsWith("—")) secondaryText else primaryText,
-            fontSize = size.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+            fontSize = size.sp, lineHeight = (size * 1.1f).sp,
+            fontWeight = FontWeight.SemiBold, maxLines = 1)
     }
 }
 
@@ -246,11 +261,11 @@ private fun zoneColor(zone: GaugeZone): Color = when (zone) {
 }
 
 @Composable
-private fun GaugeCard(spec: GaugeSpec, value: Double?, rpm: Double?, height: Dp, wide: Boolean, modifier: Modifier) {
+private fun GaugeCard(spec: GaugeSpec, value: Double?, rpm: Double?, wide: Boolean, modifier: Modifier) {
     val zone = spec.zone(value, rpm)
     val numberColor = if (value == null) secondaryText else if (zone.enlargement > 1f) zoneColor(zone) else primaryText
     val numberSize = (if (wide) 34f else 27f) * zone.enlargement
-    Column(modifier.instrumentTile().height(height).padding(horizontal = 6.dp, vertical = 6.dp),
+    Column(modifier.instrumentTile().padding(horizontal = 6.dp, vertical = 4.dp),
         horizontalAlignment = Alignment.CenterHorizontally) {
         Text(spec.label, color = primaryText, fontSize = (if (wide) 19 else 14).sp,
             fontWeight = FontWeight.Bold, maxLines = 1, textAlign = TextAlign.Center)
@@ -267,7 +282,7 @@ private fun GaugeCard(spec: GaugeSpec, value: Double?, rpm: Double?, height: Dp,
             }
             val bands = spec.bands(rpm)
             for (band in bands) {
-                drawArc(if (value == null) zoneColor(GaugeZone.NEUTRAL) else zoneColor(band.zone),
+                drawArc(zoneColor(band.zone),
                     (spec.angle(band.lower) - 90).toFloat(),
                     (spec.angle(band.upper) - spec.angle(band.lower)).toFloat(), false,
                     arcOrigin, arcSize, style = Stroke(6.dp.toPx()))
@@ -314,10 +329,11 @@ private fun GaugeCard(spec: GaugeSpec, value: Double?, rpm: Double?, height: Dp,
             }
         }
         // Reserve room for the largest warning value so a warning never changes the tile geometry.
-        Row(Modifier.height(if (wide) 54.dp else 46.dp), horizontalArrangement = Arrangement.spacedBy(5.dp),
+        Row(Modifier.height(if (wide) 52.dp else 44.dp), horizontalArrangement = Arrangement.spacedBy(5.dp),
             verticalAlignment = Alignment.CenterVertically) {
             Text(value?.let { fmt(if (spec == GaugeSpec.VOLTAGE) "%.1f" else "%.0f", it) } ?: "—",
-                color = numberColor, fontSize = numberSize.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                color = numberColor, fontSize = numberSize.sp, lineHeight = (numberSize * 1.05f).sp,
+                fontWeight = FontWeight.SemiBold, maxLines = 1)
             Text(spec.unit, color = secondaryText, fontSize = 14.sp)
         }
     }
@@ -332,7 +348,7 @@ private fun miles(m: Double?) = m?.let { fmt("%.2f mi", it / 1609.344) } ?: "—
 
 @Composable
 private fun TripSummary(trip: TripSnapshot, wide: Boolean) {
-    Column(Modifier.fillMaxWidth().instrumentTile().padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+    Column(Modifier.fillMaxWidth().instrumentTile().padding(7.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
             Text("Trip", color = primaryText, fontSize = 20.sp, fontWeight = FontWeight.SemiBold)
             Text(when { trip.running -> "Recording"; trip.interrupted -> "Interrupted"; trip.started -> "Ended"; else -> "Not Started" },
@@ -353,9 +369,10 @@ private fun TripSummary(trip: TripSnapshot, wide: Boolean) {
 
 @Composable
 private fun TripValue(label: String, value: String, wide: Boolean, modifier: Modifier) {
-    Column(modifier.padding(horizontal = 3.dp, vertical = 3.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+    Column(modifier.padding(horizontal = 3.dp, vertical = 1.dp), verticalArrangement = Arrangement.spacedBy(1.dp)) {
         Text(label, color = secondaryText, fontSize = (if (wide) 14 else 12).sp,
-            modifier = Modifier.heightIn(min = if (wide) 20.dp else 33.dp))
+            lineHeight = (if (wide) 18 else 16).sp,
+            modifier = Modifier.heightIn(min = if (wide) 18.dp else 32.dp))
         val baseSize = if (wide) 25 else 17
         val display = buildAnnotatedString {
             val index = value.lastIndexOf(' ')
@@ -366,14 +383,17 @@ private fun TripValue(label: String, value: String, wide: Boolean, modifier: Mod
                 }
             } else append(value)
         }
-        Text(display, color = primaryText, fontSize = baseSize.sp, fontWeight = FontWeight.Medium, maxLines = 1)
+        Text(display, color = primaryText, fontSize = baseSize.sp, lineHeight = (baseSize * 1.1f).sp,
+            fontWeight = FontWeight.Medium, maxLines = 1)
     }
 }
 
 @Composable
-private fun TripAction(runtime: DashboardRuntime, modifier: Modifier = Modifier) {
+private fun TripAction(runtime: DashboardRuntime, modifier: Modifier = Modifier, compact: Boolean = false) {
     Button(onClick = { if (runtime.trip.running) runtime.endTrip() else runtime.startTrip() },
-        enabled = !runtime.startingTrip, modifier = modifier, colors = ButtonDefaults.buttonColors(
+        enabled = !runtime.startingTrip, modifier = if (compact) modifier.heightIn(min = 48.dp) else modifier,
+        contentPadding = if (compact) PaddingValues(horizontal = 12.dp, vertical = 4.dp) else ButtonDefaults.ContentPadding,
+        colors = ButtonDefaults.buttonColors(
             containerColor = Color(0xFF285A8E), contentColor = primaryText)) {
         Text(when { runtime.startingTrip -> "Starting Trip…"; runtime.trip.running -> "End Trip"
             runtime.trip.started -> "Start New Trip"; else -> "Start Trip" })

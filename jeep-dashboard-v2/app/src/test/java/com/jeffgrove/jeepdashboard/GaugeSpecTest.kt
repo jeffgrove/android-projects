@@ -26,4 +26,17 @@ class GaugeSpecTest {
         assertEquals(GaugeZone.NEUTRAL, GaugeSpec.OIL.zone(0.0, 0.0))
         assertEquals(GaugeZone.NEUTRAL, GaugeSpec.VOLTAGE.zone(12.2, null))
     }
+    @Test
+    fun referenceBandsStayColoredWithoutVehicleData() {
+        for (spec in GaugeSpec.values()) {
+            for (rpm in listOf(null, 0.0, 800.0)) {
+                val bands = spec.bands(rpm)
+                assertTrue(bands.any { it.zone == GaugeZone.NORMAL })
+                assertTrue(bands.any { it.zone == GaugeZone.CAUTION })
+                assertTrue(bands.any { it.zone == GaugeZone.CRITICAL })
+                assertEquals(GaugeZone.NEUTRAL, spec.zone(null, rpm))
+            }
+        }
+    }
+
 }
