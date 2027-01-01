@@ -1,21 +1,15 @@
 package com.jeffgrove.jeepdashboard
 
-import android.content.ContentResolver
 import android.content.Context
-import android.net.Uri
 import android.os.Environment
-import android.provider.DocumentsContract
-import java.io.BufferedWriter
 import java.io.File
-import java.io.IOException
+import java.nio.file.Files
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.Locale
-import java.util.concurrent.ArrayBlockingQueue
-import java.util.concurrent.TimeUnit
-import java.util.concurrent.FutureTask
-import java.util.concurrent.atomic.AtomicBoolean
+import java.util.zip.ZipEntry
+import java.util.zip.ZipOutputStream
 
 object TripLogNames {
     private val formatter = DateTimeFormatter.ofPattern("uuuu-MM-dd_HH-mm-ss", Locale.US)
@@ -36,134 +30,99 @@ object TripLogNames {
     }
 }
 
-object TripBackupFolder {
-    private fun parent(tree: Uri): Uri =
-        DocumentsContract.buildDocumentUriUsingTree(tree, DocumentsContract.getTreeDocumentId(tree))
+/** Preserve the v2.14 primary recording directory and also discover older logs
+ * from the internal fallback directory. Never select a removable backup volume. */
+fun tripLogDirectories(context: Context): List<File> {
+    val privateDirectory = File(context.filesDir, "trips")
+    val primary = runCatching {
+        context.getExternalFilesDir("trips")?.takeIf {
+            !Environment.isExternalStorageRemovable(it) &&
+                Environment.getExternalStorageState(it) == Environment.MEDIA_MOUNTED
+        }
+    }.getOrNull()
+    return listOfNotNull(primary, privateDirectory).distinctBy { it.canonicalPath }
+}
 
-    /** A failed query is not treated as an empty directory. */
-    fun names(resolver: ContentResolver, tree: Uri): Set<String> {
-        val children = DocumentsContract.buildChildDocumentsUriUsingTree(tree, DocumentsContract.getTreeDocumentId(tree))
-        val result = mutableSetOf<String>()
-        val column = DocumentsContract.Document.COLUMN_DISPLAY_NAME
-        val cursor = resolver.query(children, arrayOf(column), null, null, null)
-            ?: throw IOException("Backup folder unavailable")
-        cursor.use {
-            val index = it.getColumnIndexOrThrow(column)
-            while (it.moveToNext()) it.getString(index)?.let(result::add)
-        }
-        return result
-    }
+/** The original v2.14 columns retain their exact order. New diagnostics are appended. */
+object TripLogSchema {
+    val columns = listOf(
+        "android_utc", "gps_utc", "elapsed_s", "obd_speed_mph", "gps_speed_mph",
+        "trip_speed_mph", "speed_source", "gear", "rpm", "latitude", "longitude",
+        "altitude_ft", "coolant_f", "transmission_f", "oil_psi", "battery_v",
+        "obd_connected", "motion_state", "distance_mi", "elevation_gain_ft", "elevation_loss_ft",
+        "gps_horizontal_accuracy_m", "gps_vertical_accuracy_m", "gps_speed_accuracy_mps",
+        "gps_fix_age_ms", "outside_temp_f", "app_version"
+    )
+    val header: String get() = columns.joinToString("\t") + "\n"
 
-    /** Create a new document only. Never open an existing recording for writing. */
-    fun create(resolver: ContentResolver, tree: Uri, filename: String): BufferedWriter {
-        check(names(resolver, tree).none { it.equals(filename, ignoreCase = true) }) {
-            "Backup filename already exists"
-        }
-        val document = DocumentsContract.createDocument(resolver, parent(tree), "text/tab-separated-values", filename)
-            ?: throw IOException("Could not create backup file")
-        val column = DocumentsContract.Document.COLUMN_DISPLAY_NAME
-        val actual = resolver.query(document, arrayOf(column), null, null, null)?.use {
-            if (it.moveToFirst()) it.getString(0) else null
-        }
-        if (actual != filename) throw IOException("Backup provider did not preserve the requested filename")
-        val stream = resolver.openOutputStream(document, "w") ?: throw IOException("Could not open new backup file")
-        return stream.bufferedWriter(Charsets.UTF_8)
+    fun line(values: List<Any?>): String {
+        require(values.size == columns.size) { "Trip log column count mismatch" }
+        return values.joinToString("\t") { it?.toString() ?: "" } + "\n"
     }
 }
 
-/** A checked backup destination; only a new file may be opened. */
-data class PreparedTripBackup(
-    val names: Set<String>,
-    val openWriter: (String) -> BufferedWriter
-)
+object TripLogFiles {
+    private fun File.isRecording(): Boolean = isFile &&
+        name.startsWith("trip_", ignoreCase = true) && name.endsWith(".tsv", ignoreCase = true)
 
-object TripBackupStorage {
-    /**
-     * getExternalFilesDirs creates the app-owned directories without SAF grants.
-     * Select only a separate removable, mounted, writable volume; do not mirror
-     * the primary emulated storage into itself.
-     */
-    fun removableDirectory(context: Context, primary: File): File? =
-        context.getExternalFilesDirs("trips").filterNotNull().firstOrNull { candidate ->
-            runCatching {
-                candidate.canonicalFile != primary.canonicalFile &&
-                    Environment.isExternalStorageRemovable(candidate) &&
-                    Environment.getExternalStorageState(candidate) == Environment.MEDIA_MOUNTED &&
-                    candidate.isDirectory && candidate.canWrite()
-            }.getOrDefault(false)
-        }
+    fun recordings(directories: List<File>, active: File? = null): List<File> {
+        val activePath = active?.canonicalPath
+        return directories.flatMap { it.listFiles()?.toList().orEmpty() }
+            .filter { it.isRecording() && it.canonicalPath != activePath }
+            .distinctBy { it.canonicalPath }
+            .sortedWith(compareByDescending<File> { it.lastModified() }.thenByDescending { it.name })
+    }
 
-    fun fileDestination(directory: File): PreparedTripBackup {
-        val names = directory.list()?.toSet() ?: throw IOException("SD backup folder unavailable")
-        return PreparedTripBackup(names) { filename ->
-            // Atomic create: an existing recording is never opened for writing.
-            val currentNames = directory.list() ?: throw IOException("SD backup folder unavailable")
-            check(currentNames.none { it.equals(filename, ignoreCase = true) }) { "Backup filename already exists" }
-            val file = File(directory, filename)
-            check(file.createNewFile()) { "Backup filename already exists" }
-            file.bufferedWriter(Charsets.UTF_8)
+    /** Atomic reservation; never truncate a recording, including legacy names. */
+    fun reserve(directory: File, base: String, directories: List<File>): File {
+        check(directory.isDirectory || directory.mkdirs()) { "Trip Log Directory Unavailable" }
+        val existing = (directories + directory).flatMap { it.list()?.toList().orEmpty() }
+            .map { it.lowercase(Locale.ROOT) }.toSet()
+        var index = 0
+        while (true) {
+            val file = File(directory, TripLogNames.candidate(base, index++))
+            if (file.name.lowercase(Locale.ROOT) !in existing && file.createNewFile()) return file
         }
     }
 
-    fun prepare(context: Context, primary: File, customFolder: Uri?): PreparedTripBackup? {
-        val task = FutureTask<PreparedTripBackup?> {
-            if (customFolder != null) {
-                val resolver = context.contentResolver
-                PreparedTripBackup(TripBackupFolder.names(resolver, customFolder)) { filename ->
-                    TripBackupFolder.create(resolver, customFolder, filename)
-                }
-            } else {
-                removableDirectory(context, primary)?.let(::fileDestination)
+    /** Copies closed recordings to a private cache directory for the Android
+     * share sheet. A single file is kept as TSV; a multi-selection is zipped.
+     * Original recordings are never modified or deleted. */
+    fun prepareShare(cacheRoot: File, recordings: List<File>, utcMs: Long = System.currentTimeMillis()): File {
+        val selected = recordings.distinctBy { it.canonicalPath }
+        require(selected.isNotEmpty() && selected.all { it.isRecording() && it.canRead() }) {
+            "Select Available Trip Recordings"
+        }
+        check(cacheRoot.isDirectory || cacheRoot.mkdirs()) { "Share Cache Unavailable" }
+        // Old copies are disposable; do not touch any original trip directories.
+        cacheRoot.listFiles()?.filter {
+            it.isDirectory && it.name.startsWith("share-") && utcMs - it.lastModified() > 7L * 86400000L
+        }?.forEach { runCatching { it.deleteRecursively() } }
+        val staging = Files.createTempDirectory(cacheRoot.toPath(), "share-").toFile()
+        try {
+            if (selected.size == 1) {
+                val source = selected.single()
+                return source.copyTo(File(staging, source.name), overwrite = false)
             }
-        }
-        Thread(task, "jeep-sd-filename-check").apply { isDaemon = true; start() }
-        return try {
-            task.get(750L, TimeUnit.MILLISECONDS)
-        } catch (e: Exception) {
-            task.cancel(true)
-            throw IOException("Backup folder could not be checked", e)
-        }
-    }
-}
-
-/** Write a secondary copy away from the UI and primary log. If the provider
- * stalls or fails, the bounded queue prevents it from blocking trip recording.
- */
-class SdTripMirror(
-    openWriter: () -> BufferedWriter,
-    private val report: (String, Boolean) -> Unit
-) {
-    private val pending = ArrayBlockingQueue<String>(512)
-    private val failed = AtomicBoolean(false)
-    @Volatile private var finished = false
-
-    private fun failure(message: String) {
-        if (failed.compareAndSet(false, true)) report("SD Backup Failed: $message", true)
-    }
-
-    init {
-        Thread({
-            try {
-                openWriter().use { out ->
-                    if (!failed.get()) report("SD Backup Recording", false)
-                    while (!failed.get() && (!finished || pending.isNotEmpty())) {
-                        val line = pending.poll(250L, TimeUnit.MILLISECONDS) ?: continue
-                        out.write(line)
-                        out.flush()
+            val destination = File(staging, TripLogNames.base(utcMs).replaceFirst("trip_", "trips_") + ".zip")
+            val used = mutableSetOf<String>()
+            ZipOutputStream(destination.outputStream().buffered()).use { zip ->
+                for (file in selected) {
+                    var name = file.name
+                    val base = name.substringBeforeLast(".")
+                    var index = 1
+                    while (!used.add(name.lowercase(Locale.ROOT))) {
+                        name = TripLogNames.candidate(base, index++)
                     }
+                    zip.putNextEntry(ZipEntry(name))
+                    file.inputStream().buffered().use { it.copyTo(zip) }
+                    zip.closeEntry()
                 }
-                if (!failed.get()) report("SD Backup Saved", false)
-            } catch (e: Exception) {
-                failure(e.message ?: e.javaClass.simpleName)
             }
-        }, "jeep-trip-sd-backup").apply { isDaemon = true; start() }
-    }
-
-    fun append(line: String) {
-        if (!failed.get() && !finished && !pending.offer(line)) failure("Backup storage too slow")
-    }
-
-    fun finish() {
-        finished = true
+            return destination
+        } catch (e: Exception) {
+            staging.deleteRecursively()
+            throw e
+        }
     }
 }

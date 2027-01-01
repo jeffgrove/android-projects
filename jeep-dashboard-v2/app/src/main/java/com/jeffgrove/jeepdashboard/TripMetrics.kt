@@ -4,6 +4,10 @@ import kotlin.math.abs
 import kotlin.math.exp
 import kotlin.math.max
 
+/** Below this provisional speed, a nonzero RPM can be cranking or shutting down,
+ * not a verified running engine. Zero RPM is handled separately for ESS. */
+fun isEngineRunningRpm(rpm: Double?): Boolean = rpm != null && rpm.isFinite() && rpm >= 400.0
+
 enum class MotionState(val label: String) {
     MOVING("Moving Time"),
     IDLE_PARK("Idle In Park"),
@@ -37,7 +41,8 @@ data class TripSample(
         speedMps == null || !speedMps.isFinite() || speedMps < 0 -> MotionState.UNKNOWN
         speedMps > 0 -> MotionState.MOVING
         !connected || rpm == null || !rpm.isFinite() || rpm < 0 -> MotionState.STOP_UNKNOWN_ENGINE
-        rpm == 0.0 -> if (gear == 0) MotionState.ESS else MotionState.ENGINE_OFF
+        rpm == 0.0 -> if (gear == 0) MotionState.ESS else if (gear == null) MotionState.STOP_UNKNOWN_ENGINE else MotionState.ENGINE_OFF
+        !isEngineRunningRpm(rpm) -> MotionState.STOP_UNKNOWN_ENGINE
         else -> when (gear ?: -1) {
             13 -> MotionState.IDLE_PARK
             0 -> MotionState.IDLE_NEUTRAL
@@ -76,7 +81,10 @@ data class TripSnapshot(
 }
 
 /** GNSS ground speed, never position differences. Two consecutive distinct
- * quality fixes must agree before asserting moving or stopped. */
+ * quality fixes must agree before asserting moving or stopped. A less precise
+ * speed estimate may still support movement when it is well above its error;
+ * repeated near-zero estimates receive a more conservative three-fix check.
+ * Missing accuracy, stale fixes and ambiguous speeds still remain unknown. */
 class GpsMotionFilter {
     private var lastFix = Long.MIN_VALUE
     private var candidate: Boolean? = null
@@ -95,7 +103,7 @@ class GpsMotionFilter {
     fun accept(fixMs: Long, nowMs: Long, speed: Double?, horizontal: Double?, accuracy: Double?): Double? {
         if (nowMs - fixMs !in 0L..2500L || speed == null || !speed.isFinite() || speed !in 0.0..100.0 ||
             horizontal == null || !horizontal.isFinite() || horizontal !in 0.0..20.0 ||
-            accuracy == null || !accuracy.isFinite() || accuracy !in 0.0..0.8) {
+            accuracy == null || !accuracy.isFinite() || accuracy !in 0.0..2.0) {
             reset()
             return null
         }
@@ -115,7 +123,8 @@ class GpsMotionFilter {
         }
         count = if (candidate == next) count + 1 else 1
         candidate = next
-        if (count >= 2) {
+        val required = if (!next && accuracy > 0.8) 3 else 2
+        if (count >= required) {
             moving = next
             accepted = if (next) speed else 0.0
         } else accepted = null

@@ -22,6 +22,11 @@ class TripMetricsTest {
         assertEquals(MotionState.STOP_UNKNOWN_ENGINE, sample(0, 0.0, 0.0, 0, false).state())
         assertEquals(MotionState.STOP_UNKNOWN_ENGINE, sample(0, 0.0, rpm = null).state())
         assertEquals(MotionState.UNKNOWN, sample(0, null).state())
+        for (rpm in listOf(37.0, 238.0, 240.0, 399.0)) {
+            assertEquals(MotionState.STOP_UNKNOWN_ENGINE, sample(0, 0.0, rpm, 13).state())
+        }
+        assertEquals(MotionState.IDLE_PARK, sample(0, 0.0, 650.0, 13).state())
+        assertEquals(MotionState.STOP_UNKNOWN_ENGINE, sample(0, 0.0, 0.0, null).state())
     }
 
     @Test
@@ -112,6 +117,40 @@ class TripMetricsTest {
         assertNull(f.accept(6000, 6000, .2, 3.0, .3))
         assertEquals(0.0, f.accept(7000, 7000, .2, 3.0, .3)!!, 1e-9)
     }
+    @Test
+    fun gpsFallbackAllowsRepeatedReasonablyAccurateStopsAndClearMovement() {
+        val f = GpsMotionFilter()
+        // A single weak zero-speed fix, or repeated reading of the same fix,
+        // is not sufficient to classify a stationary vehicle.
+        assertNull(f.accept(1000, 1000, 0.0, 8.0, 1.2))
+        assertNull(f.accept(1000, 1500, 0.0, 8.0, 1.2))
+        assertNull(f.accept(2000, 2000, 0.0, 8.0, 1.2))
+        assertEquals(0.0, f.accept(3000, 3000, 0.0, 8.0, 1.2)!!, 1e-9)
+        // Movement must exceed twice measured speed uncertainty.
+        assertNull(f.accept(4000, 4000, 1.1, 8.0, 1.2))
+        assertNull(f.accept(5000, 5000, 3.5, 8.0, 1.2))
+        assertEquals(3.5, f.accept(6000, 6000, 3.5, 8.0, 1.2)!!, 1e-9)
+        assertNull(f.accept(7000, 7000, 3.5, 25.0, 1.2))
+        assertNull(f.accept(8000, 8000, 3.5, 8.0, 2.1))
+        assertNull(f.accept(9000, 12000, 3.5, 8.0, 1.2))
+    }
+
+    @Test
+    fun shutdownRpmIsNotCountedAsIdle() {
+        val trip = TripMetrics()
+        trip.start(0, 0)
+        trip.accept(sample(0, 0.0, 800.0, 13))
+        trip.accept(sample(1, 0.0, 800.0, 13))
+        trip.accept(sample(2, 0.0, 240.0, 13))
+        trip.accept(sample(3, 0.0, null, null, connected = false))
+        trip.accept(sample(4, 0.0, null, null, connected = false))
+        val result = trip.snapshot(4000)
+        assertEquals(1000L, result.idleMs)
+        assertEquals(3000L, result.duration(MotionState.STOP_UNKNOWN_ENGINE))
+        assertEquals(4000L, result.stopMs)
+        assertEquals(1000L, result.disconnectMs)
+    }
+
     @Test
     fun inclinationExtremaOnlyUseAvailableCalibratedSamplesAndResetWithTrip() {
         val trip = TripMetrics()

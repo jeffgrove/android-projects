@@ -12,7 +12,8 @@ class GaugeSpecTest {
             assertTrue(it.angle(it.maximum) <= 90.0)
             assertEquals(it.angle(it.nominal + 1) - it.angle(it.nominal), it.angle(it.nominal) - it.angle(it.nominal - 1), 1e-9)
         }
-        assertEquals(-54.0, GaugeSpec.OIL.angle(0.0), 1e-9)
+        assertEquals(-30.0, GaugeSpec.OIL.angle(0.0), 1e-9)
+        assertEquals(90.0, GaugeSpec.OIL.angle(120.0), 1e-9)
     }
 
     @Test
@@ -21,11 +22,31 @@ class GaugeSpecTest {
         assertEquals(GaugeZone.CRITICAL, GaugeSpec.COOLANT.zone(248.0, 800.0))
         assertEquals(GaugeZone.CAUTION, GaugeSpec.TRANSMISSION.zone(225.0, 800.0))
         assertEquals(GaugeZone.NORMAL, GaugeSpec.OIL.zone(25.0, 800.0))
-        assertEquals(GaugeZone.CAUTION, GaugeSpec.OIL.zone(25.0, 2600.0))
+        assertEquals(GaugeZone.NORMAL, GaugeSpec.OIL.zone(25.0, 2600.0))
         assertEquals(GaugeZone.CRITICAL, GaugeSpec.OIL.zone(5.0, 800.0))
         assertEquals(GaugeZone.NEUTRAL, GaugeSpec.OIL.zone(0.0, 0.0))
         assertEquals(GaugeZone.NEUTRAL, GaugeSpec.VOLTAGE.zone(12.2, null))
     }
+    @Test
+    fun oilWarningBoundariesAreIndependentOfRunningRpm() {
+        for (rpm in listOf(650.0, 2600.0, 4150.0)) {
+            assertEquals(GaugeZone.CRITICAL, GaugeSpec.OIL.zone(9.99, rpm))
+            assertEquals(GaugeZone.CAUTION, GaugeSpec.OIL.zone(10.0, rpm))
+            assertEquals(GaugeZone.CAUTION, GaugeSpec.OIL.zone(14.99, rpm))
+            assertEquals(GaugeZone.NORMAL, GaugeSpec.OIL.zone(15.0, rpm))
+            assertEquals(GaugeZone.NORMAL, GaugeSpec.OIL.zone(85.26, rpm))
+            assertEquals(GaugeZone.NORMAL, GaugeSpec.OIL.zone(89.99, rpm))
+            assertEquals(GaugeZone.CAUTION, GaugeSpec.OIL.zone(90.0, rpm))
+            assertEquals(GaugeZone.CAUTION, GaugeSpec.OIL.zone(99.99, rpm))
+            assertEquals(GaugeZone.CRITICAL, GaugeSpec.OIL.zone(100.0, rpm))
+            assertEquals(GaugeZone.CRITICAL, GaugeSpec.OIL.zone(147.9, rpm))
+        }
+        for (rpm in listOf(null, 0.0, 37.0, 238.0, 399.0)) {
+            assertEquals(GaugeZone.NEUTRAL, GaugeSpec.OIL.zone(0.0, rpm))
+            assertEquals(GaugeZone.NEUTRAL, GaugeSpec.OIL.zone(110.0, rpm))
+        }
+    }
+
     @Test
     fun referenceBandsStayColoredWithoutVehicleData() {
         for (spec in GaugeSpec.values()) {

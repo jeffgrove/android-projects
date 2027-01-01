@@ -1,7 +1,5 @@
 package com.jeffgrove.jeepdashboard
 
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
@@ -30,10 +28,6 @@ fun DashboardSettings(runtime: DashboardRuntime) {
     var rollCritical by rememberSaveable { mutableStateOf(config.rollCritical.toString()) }
     var message by rememberSaveable { mutableStateOf("") }
     var saved by rememberSaveable { mutableStateOf(false) }
-    val folderPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
-        if (uri != null) runtime.configureBackupFolder(uri)
-    }
-    val editableStorage = !runtime.trip.running && !runtime.startingTrip
     val primary = Color(0xFFF2F5F7)
     val secondary = Color(0xFFA4B2BF)
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 12.dp, vertical = 8.dp),
@@ -64,23 +58,7 @@ fun DashboardSettings(runtime: DashboardRuntime) {
         if (message.isNotEmpty()) Text(message, color = if (saved) Color(0xFF54C985) else Color(0xFFE7BE44),
             fontSize = 14.sp)
 
-        Text("Trip Log Backup", color = primary, fontSize = 18.sp, fontWeight = FontWeight.Bold)
-        Text(runtime.backupFolderName, color = secondary, fontSize = 14.sp)
-        Text(runtime.backupStatus, color = secondary, fontSize = 13.sp)
-        Text("The default folder is created automatically on a removable SD card. Archive its logs before uninstalling the app.",
-            color = secondary, fontSize = 13.sp)
-        Text("For a custom backup, create a folder on the SD card and select it. Android does not grant access to the card root.",
-            color = secondary, fontSize = 13.sp)
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Button(onClick = { folderPicker.launch(runtime.backupFolder) }, modifier = Modifier.weight(1f),
-                enabled = editableStorage) { Text("Select Custom Folder") }
-            Button(onClick = { runtime.useDefaultBackup() }, modifier = Modifier.weight(1f),
-                enabled = editableStorage && (!runtime.backupEnabled || runtime.backupFolder != null)) {
-                Text("Use Default")
-            }
-        }
-        Button(onClick = { runtime.useDefaultBackup(false) },
-            enabled = editableStorage && runtime.backupEnabled) { Text("Disable Backup") }
+
     }
 }
 

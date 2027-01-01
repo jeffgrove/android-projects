@@ -47,6 +47,7 @@ private val primaryText = Color(0xFFF2F5F7)
 private val secondaryText = Color(0xFFA4B2BF)
 private val accent = Color(0xFF7DD4E2)
 private val available = Color(0xFF54C985)
+private val gaugeBandThickness = 18.dp
 private val tileShape = RoundedCornerShape(10.dp)
 private val pages = listOf("Dashboard", "Trip", "Gauges", "Vehicle Data", "Sensors", "FaultCodes", "Settings")
 
@@ -179,7 +180,7 @@ private fun MainInstruments(
         val extra = (fontScale - 1f).coerceAtLeast(0f)
         val fitHeight = (if (wide) 750 else 680).dp + (extra * 280f).dp
         val fitDashboard = maxHeight >= fitHeight
-        val inclineHeight = (if (wide) 116 else 96).dp + (extra * 85f).dp
+        val inclineHeight = (if (wide) 120 else 100).dp + (extra * 85f).dp
         val shortWindowHeight = maxOf((if (wide) 180 else 152).dp + (extra * 70f).dp,
             minOf((maxWidth - 32.dp) / 2f, maxHeight * .50f))
         val columnModifier = if (fitDashboard) Modifier.fillMaxSize()
@@ -316,12 +317,12 @@ private fun InclinationCard(spec: LinearGaugeSpec, value: Double?, now: Long, wi
             val trackWidth = (size.width - 2 * inset).coerceAtLeast(1f)
             fun x(v: Double): Float = inset + ((v.coerceIn(-spec.limit.toDouble(), spec.limit.toDouble()) +
                 spec.limit) / (2 * spec.limit) * trackWidth).toFloat()
-            val top = 5.dp.toPx()
-            val bandHeight = 10.dp.toPx()
+            val top = 1.dp.toPx()
+            val bandHeight = gaugeBandThickness.toPx()
             for (band in spec.bands())
                 drawRect(zoneColor(band.zone), Offset(x(band.lower), top), Size(x(band.upper) - x(band.lower), bandHeight))
-            val ticksTop = top + bandHeight + 2.dp.toPx()
-            val labelY = (ticksTop + 8.dp.toPx() - paint.ascent()).coerceAtMost(size.height - paint.descent())
+            val ticksTop = top + bandHeight + 1.dp.toPx()
+            val labelY = (ticksTop + 7.dp.toPx() - paint.ascent()).coerceAtMost(size.height - paint.descent())
             // Keep 2 degree ticks at all sizes. Omit intermediate numbers only
             // when their text cannot fit without colliding at small widths.
             val labelStep = if (trackWidth / (2 * spec.limit / 10f) >= paint.measureText("-40") + 2.dp.toPx()) 10 else 20
@@ -361,8 +362,10 @@ private fun GaugeCard(spec: GaugeSpec, value: Double?, rpm: Double?, now: Long, 
         }) {
             val labelSize = (if (wide) 14 else 12).sp.toPx()
             val bottomInset = maxOf(12.dp.toPx(), labelSize * .65f + 2.dp.toPx())
-            val topInset = 10.dp.toPx() + labelSize * .65f + 2.dp.toPx()
-            val radius = minOf(size.width * .42f, size.height - topInset - bottomInset).coerceAtLeast(1f)
+            val halfBand = gaugeBandThickness.toPx() / 2f
+            val labelOffset = halfBand + 7.dp.toPx()
+            val topInset = labelOffset + labelSize * .65f + 2.dp.toPx()
+            val radius = minOf(size.width * .42f, size.width / 2f - halfBand - 2.dp.toPx(), size.height - topInset - bottomInset).coerceAtLeast(1f)
             val center = Offset(size.width / 2f, (size.height - bottomInset).coerceAtLeast(radius))
             val arcOrigin = Offset(center.x - radius, center.y - radius)
             val arcSize = Size(radius * 2f, radius * 2f)
@@ -375,12 +378,12 @@ private fun GaugeCard(spec: GaugeSpec, value: Double?, rpm: Double?, now: Long, 
                 drawArc(zoneColor(band.zone),
                     (spec.angle(band.lower) - 90).toFloat(),
                     (spec.angle(band.upper) - spec.angle(band.lower)).toFloat(), false,
-                    arcOrigin, arcSize, style = Stroke(6.dp.toPx()))
+                    arcOrigin, arcSize, style = Stroke(gaugeBandThickness.toPx()))
             }
             fun tick(v: Double, major: Boolean) {
                 val a = spec.angle(v)
-                val outer = radius - 7.dp.toPx()
-                val inner = outer - (if (major) 10.dp else 5.dp).toPx()
+                val outer = (radius - halfBand - 4.dp.toPx()).coerceAtLeast(0f)
+                val inner = (outer - (if (major) 10.dp else 5.dp).toPx()).coerceAtLeast(0f)
                 drawLine(if (major) primaryText else secondaryText, at(a, inner), at(a, outer),
                     strokeWidth = if (major) 1.8.dp.toPx() else 1.dp.toPx())
             }
@@ -392,7 +395,7 @@ private fun GaugeCard(spec: GaugeSpec, value: Double?, rpm: Double?, now: Long, 
             }
             for (major in majors) {
                 tick(major, true)
-                val p = at(spec.angle(major), radius + 10.dp.toPx())
+                val p = at(spec.angle(major), radius + labelOffset)
                 val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                     this.color = (if (major == spec.nominal) primaryText else secondaryText).toArgb()
                     textSize = (if (wide) 14 else 12).sp.toPx()
@@ -409,7 +412,7 @@ private fun GaugeCard(spec: GaugeSpec, value: Double?, rpm: Double?, now: Long, 
             if (value != null) {
                 val a = spec.angle(value.coerceIn(spec.minimum, spec.maximum))
                 val l = at(a - 90, 4.5.dp.toPx())
-                val tip = at(a, radius * .83f)
+                val tip = at(a, (radius - halfBand - 3.dp.toPx()).coerceAtLeast(1f))
                 val r = at(a + 90, 4.5.dp.toPx())
                 val tail = at(a + 180, 9.dp.toPx())
                 val path = Path().apply { moveTo(l.x, l.y); lineTo(tip.x, tip.y); lineTo(r.x, r.y); lineTo(tail.x, tail.y); close() }
@@ -545,6 +548,7 @@ private fun TripScreen(activity: ComponentActivity, runtime: DashboardRuntime) {
             Text("ESS is estimated from zero speed, zero RPM, and actual neutral gear.",
                 color = secondaryText, fontSize = 12.sp)
             if (runtime.tripNotice.isNotBlank()) Text(runtime.tripNotice, color = secondaryText, fontSize = 14.sp)
+            TripRecordingsSection(activity, runtime)
         }
     }
 }

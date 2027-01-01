@@ -19,7 +19,8 @@ fun accumulateGaugeExtrema(
 ): GaugeExtrema? {
     if (field !in gaugeDetailFields || field == LiveField.GEAR || value == null || !value.isFinite())
         return previous
-    val engineRunning = rpm != null && rpm.isFinite() && rpm > 0.0
+    val engineRunning = if (field == LiveField.OIL) isEngineRunningRpm(rpm)
+        else rpm != null && rpm.isFinite() && rpm > 0.0
     val spec = GaugeSpec.values().firstOrNull { it.field == field }
     if ((!engineRunning) && (spec == null || field == LiveField.OIL || field == LiveField.VOLTAGE))
         return previous

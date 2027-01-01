@@ -12,9 +12,7 @@ import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.location.LocationManager
 import android.net.Uri
-import android.provider.DocumentsContract
 import android.os.Handler
-import android.os.Environment
 import android.os.IBinder
 import android.os.Looper
 import android.os.PowerManager
@@ -45,18 +43,12 @@ class DashboardRuntime private constructor(private val app: Application) {
     private val settingsPrefs = app.getSharedPreferences("dashboard_settings", 0)
     var inclineConfig by mutableStateOf(loadInclineConfig())
         private set
-    var backupFolder by mutableStateOf(settingsPrefs.getString("backup_folder", null)?.let(Uri::parse))
+    // Only completed (or interrupted/closed) recordings can be shared.
+    var activeLogFile by mutableStateOf<File?>(null)
         private set
-    var backupEnabled by mutableStateOf(settingsPrefs.getBoolean("backup_enabled", true))
-        private set
-    var backupStatus by mutableStateOf(when {
-        !backupEnabled -> "SD Backup Disabled"
-        backupFolder == null -> "Automatic SD Backup"
-        else -> "Custom SD Backup Configured"
-    })
-        private set
-    private var sdMirror: SdTripMirror? = null
-    private var logGeneration = 0L
+
+    fun savedRecordings(): List<File> = TripLogFiles.recordings(tripLogDirectories(app), activeLogFile)
+
     private var visible = false
     private var writer: BufferedWriter? = null
     private var lastCheckpointMs = 0L
@@ -67,6 +59,17 @@ class DashboardRuntime private constructor(private val app: Application) {
         private set
 
     init {
+        // Retire v2.14's optional SD backup permission and configuration.
+        // Do not touch any files on the card or in the primary trip directory.
+        settingsPrefs.getString("backup_folder", null)?.let { storedUri ->
+            runCatching {
+                app.contentResolver.releasePersistableUriPermission(Uri.parse(storedUri),
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
+            }
+        }
+        if (settingsPrefs.contains("backup_folder") || settingsPrefs.contains("backup_enabled")) {
+            settingsPrefs.edit().remove("backup_folder").remove("backup_enabled").apply()
+        }
         vehicle.readingListener = ::recordGaugeReading
     }
 
@@ -98,48 +101,6 @@ class DashboardRuntime private constructor(private val app: Application) {
         inclineConfig = config
         return true
     }
-
-    fun configureBackupFolder(uri: Uri) {
-        if (trip.running || startingTrip) return
-        val previous = backupFolder
-        try {
-            val flags = Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
-            app.contentResolver.takePersistableUriPermission(uri, flags)
-            logGeneration++
-            settingsPrefs.edit().putString("backup_folder", uri.toString())
-                .putBoolean("backup_enabled", true).apply()
-            backupFolder = uri
-            backupEnabled = true
-            backupStatus = "Custom SD Backup Configured"
-            if (previous != null && previous != uri)
-                runCatching { app.contentResolver.releasePersistableUriPermission(previous, flags) }
-        } catch (e: Exception) {
-            backupStatus = "Could Not Select Backup Folder: ${e.message}"
-        }
-    }
-
-    fun useDefaultBackup(enabled: Boolean = true) {
-        if (trip.running || startingTrip) return
-        val previous = backupFolder
-        logGeneration++
-        settingsPrefs.edit().remove("backup_folder").putBoolean("backup_enabled", enabled).apply()
-        backupFolder = null
-        backupEnabled = enabled
-        backupStatus = if (enabled) "Automatic SD Backup" else "SD Backup Disabled"
-        previous?.let {
-            runCatching { app.contentResolver.releasePersistableUriPermission(it,
-                Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION) }
-        }
-    }
-
-    val backupFolderName: String
-        get() = when {
-            !backupEnabled -> "Disabled"
-            backupFolder == null -> "SD Card / Android/data/${app.packageName}/files/trips"
-            else -> backupFolder?.let { uri ->
-                runCatching { DocumentsContract.getTreeDocumentId(uri) }.getOrNull() ?: uri.toString()
-            } ?: "Automatic SD Card Folder"
-        }
 
     private fun recordGaugeReading(field: LiveField, reading: Reading) {
         if (!trip.running || !reading.valid || reading.measuredAtMs < tripStartedElapsedMs) return
@@ -260,15 +221,15 @@ class DashboardRuntime private constructor(private val app: Application) {
         handler.removeCallbacks(ticker)
         runCatching { writer?.close() }.onFailure { tripNotice = "Trip Log Error: ${it.message}" }
         writer = null
-        sdMirror?.finish()
-        sdMirror = null
+        activeLogFile = null
         saveCheckpoint(System.currentTimeMillis(), sync = true)
     }
 
     private fun sample(write: Boolean) {
         val now = SystemClock.elapsedRealtime()
         val wall = System.currentTimeMillis()
-        val fix = sensors.fix?.takeIf { now - it.elapsedNanos / 1_000_000L in 0L..3500L }
+        val rawFix = sensors.fix
+        val fix = rawFix?.takeIf { now - it.elapsedNanos / 1_000_000L in 0L..3500L }
         val speed = vehicle.readings[LiveField.SPEED].freshNumber(now, 3500L)?.times(0.44704)
         val rpm = vehicle.readings[LiveField.RPM].freshNumber(now, 3500L)
         val gear = vehicle.readings[LiveField.GEAR].freshNumber(now, 3500L)?.toInt()
@@ -283,7 +244,7 @@ class DashboardRuntime private constructor(private val app: Application) {
             fix?.elapsedNanos?.div(1_000_000L))
         metrics.accept(sample)
         trip = metrics.snapshot(now)
-        if (write) appendLog(wall, fix, sample, speed, gnssSpeed)
+        if (write) appendLog(wall, fix, rawFix, sample, speed, gnssSpeed)
         if (now - lastCheckpointMs >= 5000L || lastCheckpointMs == 0L) {
             saveCheckpoint(wall)
             lastCheckpointMs = now
@@ -291,71 +252,23 @@ class DashboardRuntime private constructor(private val app: Application) {
     }
 
     private fun openLog(utc: Long) {
-        val generation = ++logGeneration
         try {
-            // Prefer the existing primary app-specific path when it is non-removable.
-            // If a device treats removable storage as primary, use private internal storage instead.
-            val directory = runCatching {
-                app.getExternalFilesDir("trips")?.takeIf { path ->
-                    !Environment.isExternalStorageRemovable(path) &&
-                        Environment.getExternalStorageState(path) == Environment.MEDIA_MOUNTED
-                }
-            }.getOrNull() ?: File(app.filesDir, "trips")
-            check(directory.isDirectory || directory.mkdirs()) { "Trip Log Directory Unavailable" }
-            val backup = if (!backupEnabled) {
-                backupStatus = "SD Backup Disabled"
-                null
-            } else try {
-                TripBackupStorage.prepare(app, directory, backupFolder).also {
-                    if (it == null) backupStatus = "No Writable SD Card; Recording Internally"
-                }
-            } catch (e: Exception) {
-                backupStatus = "SD Backup Unavailable: ${e.message}"
-                tripNotice = "SD Backup Unavailable; Recording Internally."
-                null
-            }
-            val remoteNames = backup?.names.orEmpty().map { it.lowercase(java.util.Locale.ROOT) }.toSet()
-            val base = TripLogNames.base(utc)
-            // createNewFile is atomic and will not truncate existing logs.
-            val existing = remoteNames + directory.list().orEmpty().map { it.lowercase(java.util.Locale.ROOT) }
-            var index = 0
-            var file = File(directory, TripLogNames.candidate(base, index))
-            while (file.name.lowercase(java.util.Locale.ROOT) in existing || !file.createNewFile()) {
-                file = File(directory, TripLogNames.candidate(base, ++index))
-            }
+            val directories = tripLogDirectories(app)
+            val directory = directories.first()
+            val file = TripLogFiles.reserve(directory, TripLogNames.base(utc), directories)
+            activeLogFile = file
             writer = file.bufferedWriter(Charsets.UTF_8)
-            val header = "android_utc\tgps_utc\telapsed_s\tobd_speed_mph\tgps_speed_mph\ttrip_speed_mph\tspeed_source\tgear\trpm\tlatitude\tlongitude\taltitude_ft\tcoolant_f\ttransmission_f\toil_psi\tbattery_v\tobd_connected\tmotion_state\tdistance_mi\televation_gain_ft\televation_loss_ft\n"
-            writer?.let { it.write(header); it.flush() }
-            if (backup != null) {
-                val chosen = file.name
-                backupStatus = "Opening SD Backup"
-                try {
-                    sdMirror = SdTripMirror({ backup.openWriter(chosen) }) { message, failed ->
-                        handler.post {
-                            if (logGeneration == generation) {
-                                backupStatus = message
-                                if (failed && !tripNotice.startsWith("Trip Log Error"))
-                                    tripNotice = "$message; Internal Log Retained."
-                            }
-                        }
-                    }.also { it.append(header) }
-                } catch (e: Exception) {
-                    backupStatus = "SD Backup Failed: ${e.message}"
-                    tripNotice = "SD Backup Failed; Recording Internally."
-                    sdMirror?.finish()
-                    sdMirror = null
-                }
-            }
+            writer?.let { it.write(TripLogSchema.header); it.flush() }
         } catch (e: Exception) {
             tripNotice = "Trip Log Error: ${e.message}"
             runCatching { writer?.close() }
             writer = null
-            sdMirror?.finish()
-            sdMirror = null
+            activeLogFile = null
         }
     }
 
-    private fun appendLog(wall: Long, fix: GpsFix?, s: TripSample, obdSpeed: Double?, gpsSpeed: Double?) {
+    private fun appendLog(wall: Long, fix: GpsFix?, rawFix: GpsFix?, s: TripSample,
+                          obdSpeed: Double?, gpsSpeed: Double?) {
         val log = writer ?: return
         try {
             fun live(field: LiveField) = vehicle.readings[field].freshNumber(s.elapsedMs, field.intervalMs + 5000L)
@@ -366,18 +279,19 @@ class DashboardRuntime private constructor(private val app: Application) {
                 s.gear?.let(::gearLabel), s.rpm, fix?.latitude, fix?.longitude, fix?.altitudeM?.times(3.280839895),
                 live(LiveField.COOLANT), live(LiveField.TRANSMISSION), live(LiveField.OIL), live(LiveField.VOLTAGE),
                 if (s.connected) 1 else 0, s.state().name, trip.distanceM?.div(1609.344),
-                trip.ascentM?.times(3.280839895), trip.descentM?.times(3.280839895)
+                trip.ascentM?.times(3.280839895), trip.descentM?.times(3.280839895),
+                rawFix?.horizontalAccuracyM, rawFix?.verticalAccuracyM, rawFix?.speedAccuracyMps,
+                rawFix?.let { (s.elapsedMs - it.elapsedNanos / 1_000_000L).takeIf { age -> age >= 0L } },
+                live(LiveField.OUTSIDE), BuildConfig.VERSION_NAME
             )
-            val line = row.joinToString("\t") { it?.toString() ?: "" } + "\n"
+            val line = TripLogSchema.line(row)
             log.write(line)
             log.flush()
-            sdMirror?.append(line)
         } catch (e: Exception) {
             tripNotice = "Trip Log Error: ${e.message}"
             runCatching { log.close() }
             writer = null
-            sdMirror?.finish()
-            sdMirror = null
+            activeLogFile = null
         }
     }
 

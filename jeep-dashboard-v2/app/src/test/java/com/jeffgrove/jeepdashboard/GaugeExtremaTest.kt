@@ -21,14 +21,17 @@ class GaugeExtremaTest {
     }
 
     @Test
-    fun pressureRequiresRunningEngineAndRpmDependentInitialGreen() {
+    fun pressureRequiresRunningEngineAndInitialGreen() {
         assertNull(accumulateGaugeExtrema(LiveField.OIL, null, 31.0, null))
         assertNull(accumulateGaugeExtrema(LiveField.OIL, null, 31.0, 0.0))
-        assertNull(accumulateGaugeExtrema(LiveField.OIL, null, 25.0, 2600.0))
+        assertNull(accumulateGaugeExtrema(LiveField.OIL, null, 0.0, 238.0))
+        assertEquals(GaugeExtrema(25.0, 25.0), accumulateGaugeExtrema(LiveField.OIL, null, 25.0, 2600.0))
         val range = accumulateGaugeExtrema(LiveField.OIL, null, 25.0, 800.0)
         assertEquals(GaugeExtrema(25.0, 25.0), range)
         assertEquals(range, accumulateGaugeExtrema(LiveField.OIL, range, 0.0, 0.0))
         assertEquals(range, accumulateGaugeExtrema(LiveField.OIL, range, 0.0, null))
+        assertEquals(range, accumulateGaugeExtrema(LiveField.OIL, range, 0.0, 37.0))
+        assertEquals(GaugeExtrema(25.0, 105.0), accumulateGaugeExtrema(LiveField.OIL, range, 105.0, 4150.0))
         assertEquals(GaugeExtrema(5.0, 25.0), accumulateGaugeExtrema(LiveField.OIL, range, 5.0, 2600.0))
     }
 
