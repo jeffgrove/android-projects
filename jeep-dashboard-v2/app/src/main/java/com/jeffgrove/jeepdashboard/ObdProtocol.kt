@@ -10,10 +10,11 @@ enum class LiveField(
     val intervalMs: Long
 ) {
     SPEED("Vehicle Speed", 0x0D, 1, 1000),
-    RPM("Engine RPM", 0x0C, 2, 1000),
+    RPM("Engine Speed", 0x0C, 2, 1000),
     GEAR("Gear", null, 1, 1000),
     COOLANT("Coolant Temp", 0x05, 1, 2500),
     INTAKE("Intake Air Temp", 0x0F, 1, 2500),
+    OUTSIDE("Outside Temp", 0x46, 1, 10000),
     LOAD("Engine Load", 0x04, 1, 1000),
     THROTTLE("Absolute Throttle", 0x11, 1, 1000),
     VOLTAGE("Battery Voltage", 0x42, 2, 10000),
@@ -23,27 +24,36 @@ enum class LiveField(
     fun numeric(raw: Int): Double = when (this) {
         RPM -> raw / 4.0
         SPEED -> raw / 1.609344
-        COOLANT, INTAKE, TRANSMISSION -> raw * 1.8 - 40
+        COOLANT, INTAKE, OUTSIDE, TRANSMISSION -> raw * 1.8 - 40
         LOAD, THROTTLE -> raw * 100.0 / 255
         VOLTAGE -> raw / 1000.0
         GEAR -> (raw and 0xF).toDouble()
         OIL -> raw * 29.0 / 50.0
     }
 
-    fun format(raw: Int): String {
-        if (this == GEAR) return gearLabel(raw and 0xF) ?: "—"
-        val value = numeric(raw)
+    val unit: String
+        get() = when (this) {
+            SPEED -> "mph"
+            RPM -> "rpm"
+            COOLANT, INTAKE, OUTSIDE, TRANSMISSION -> "f"
+            LOAD, THROTTLE -> "%"
+            VOLTAGE -> "v"
+            OIL -> "psi"
+            GEAR -> ""
+        }
+
+    fun formatNumber(value: Double?): String {
+        if (value == null || !value.isFinite()) return "—"
+        if (this == GEAR) return gearLabel(value.toInt()) ?: "—"
         val format = when (this) {
-            RPM -> "%.0f rpm"
-            SPEED -> "%.1f mph"
-            COOLANT, INTAKE, TRANSMISSION -> "%.0f F"
-            LOAD, THROTTLE -> "%.1f %%"
-            VOLTAGE -> "%.2f V"
-            OIL -> "%.0f psi"
-            GEAR -> error("Gear is formatted separately")
+            SPEED, LOAD, THROTTLE -> "%.1f"
+            VOLTAGE -> "%.2f"
+            else -> "%.0f"
         }
         return String.format(Locale.US, format, value)
     }
+
+    fun format(raw: Int): String = formatNumber(numeric(raw))
 }
 
 fun gearLabel(code: Int): String? = when (code) {
@@ -188,4 +198,17 @@ object ObdProtocol {
         }
         return codes.takeIf { it.distinct().size == it.size }
     }
+}
+
+/** A missing reply does not clear a previously observed trouble code. Only a
+ * valid reply for that specific module and mode can replace its prior result. */
+fun mergeFaultCodes(
+    previous: Map<String, List<String>?>,
+    observed: Map<String, List<String>?>
+): Map<String, List<String>?> {
+    val merged = previous.toMutableMap()
+    for ((module, codes) in observed) {
+        if (codes != null || module !in merged) merged[module] = codes
+    }
+    return merged.toMap()
 }

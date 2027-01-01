@@ -12,7 +12,7 @@ class ObdProtocolTest {
         val reply = "SEARCHING...\r7E9 04 41 0C 00 00\r7E8 04 41 0C 0C 80 00 00 00"
         val data = ObdProtocol.standardData(reply, 0x0C, 2)
         assertEquals(listOf(0x0C, 0x80), data)
-        assertEquals("800 rpm", LiveField.RPM.format(ObdProtocol.unsigned(requireNotNull(data))))
+        assertEquals("800", LiveField.RPM.format(ObdProtocol.unsigned(requireNotNull(data))))
         assertNull(ObdProtocol.standardData("7E9 04 41 0C 0C 80", 0x0C, 2))
         assertNull(ObdProtocol.standardData("7E8 04 41 0D 0C 80", 0x0C, 2))
         assertNull(ObdProtocol.standardData("7E8 04 41 0C 0C", 0x0C, 2))
@@ -30,20 +30,38 @@ class ObdProtocolTest {
     }
 
     @Test
+    fun outsideTempUsesAdvertisedPidAndFahrenheit() {
+        val field = LiveField.OUTSIDE
+        assertEquals(0x46, field.pid)
+        assertEquals(1, field.dataBytes)
+        assertEquals("Outside Temp", field.label)
+        assertEquals("f", field.unit)
+        assertEquals(setOf(0x42, 0x46),
+            ObdProtocol.supportedPids("7E8 06 41 40 44 00 00 00", 0x40))
+        val data = ObdProtocol.standardData("7E8 03 41 46 2F", 0x46, 1)
+        assertEquals(listOf(47), data)
+        assertEquals(44.6, field.numeric(ObdProtocol.unsigned(requireNotNull(data))), 1e-9)
+        assertEquals("45", field.format(47))
+        assertEquals("-40", field.format(0))
+        assertNull(ObdProtocol.standardData("NO DATA", 0x46, 1))
+        assertNull(ObdProtocol.standardData("7E8 03 41 0F 2F", 0x46, 1))
+    }
+
+    @Test
     fun standardUnitConversion() {
-        assertEquals("62.1 mph", LiveField.SPEED.format(100))
-        assertEquals("194 F", LiveField.COOLANT.format(130))
-        assertEquals("68 F", LiveField.INTAKE.format(60))
-        assertEquals("100.0 %", LiveField.LOAD.format(255))
-        assertEquals("0.0 %", LiveField.THROTTLE.format(0))
-        assertEquals("14.00 V", LiveField.VOLTAGE.format(14000))
+        assertEquals("62.1", LiveField.SPEED.format(100))
+        assertEquals("194", LiveField.COOLANT.format(130))
+        assertEquals("68", LiveField.INTAKE.format(60))
+        assertEquals("100.0", LiveField.LOAD.format(255))
+        assertEquals("0.0", LiveField.THROTTLE.format(0))
+        assertEquals("14.00", LiveField.VOLTAGE.format(14000))
     }
 
     @Test
     fun transmissionUsesVerifiedTcmDidAndFormula() {
         val positive = ObdProtocol.transmission("7E9 04 62 04 FE 78")
         assertEquals(120, positive.raw)
-        assertEquals("176 F", LiveField.TRANSMISSION.format(requireNotNull(positive.raw)))
+        assertEquals("176", LiveField.TRANSMISSION.format(requireNotNull(positive.raw)))
         assertFalse(positive.explicitlyRejected)
         assertNull(ObdProtocol.transmission("7E8 04 62 04 FE 78").raw)
         assertNull(ObdProtocol.transmission("7E9 04 62 04 FF 78").raw)
@@ -85,5 +103,27 @@ class ObdProtocolTest {
         assertEquals(listOf("U0100"), ObdProtocol.faultCodes("7E9 04 47 01 C1 00", ObdProtocol.TCM, 7))
         assertNull(ObdProtocol.faultCodes("7E8 04 43 02 03 01", ObdProtocol.PCM, 3))
         assertNull(ObdProtocol.faultCodes("NO DATA", ObdProtocol.PCM, 3))
+    }
+    @Test
+    fun knownFaultsAreNotClearedByMissingReplies() {
+        val previous = mapOf("PCM Stored" to listOf("P0301"), "TCM Pending" to listOf("P0700"))
+        val incomplete = mergeFaultCodes(previous, mapOf("PCM Stored" to null))
+        assertEquals(previous, incomplete)
+        val clearedPcm = mergeFaultCodes(incomplete, mapOf("PCM Stored" to emptyList()))
+        assertEquals(emptyList<String>(), clearedPcm["PCM Stored"])
+        assertEquals(listOf("P0700"), clearedPcm["TCM Pending"])
+        val clearedAll = mergeFaultCodes(clearedPcm, mapOf("TCM Pending" to emptyList()))
+        assertFalse(clearedAll.values.any { !it.isNullOrEmpty() })
+    }
+    @Test
+    fun numericReadingsAreUnitlessWithLowercaseTitleUnits() {
+        assertEquals("f", LiveField.COOLANT.unit)
+        assertEquals("v", LiveField.VOLTAGE.unit)
+        assertEquals("rpm", LiveField.RPM.unit)
+        assertEquals("psi", LiveField.OIL.unit)
+        assertEquals("31", LiveField.OIL.formatNumber(31.32))
+        assertEquals("—", LiveField.VOLTAGE.formatNumber(null))
+        assertEquals("%", LiveField.LOAD.unit)
+        assertEquals("", LiveField.GEAR.unit)
     }
 }

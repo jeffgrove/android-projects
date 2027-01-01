@@ -44,6 +44,21 @@ class DashboardRuntime private constructor(private val app: Application) {
     private var lastCheckpointMs = 0L
     var trip by mutableStateOf(loadCheckpoint())
         private set
+    private var tripStartedElapsedMs = Long.MAX_VALUE
+    var gaugeExtrema by mutableStateOf(loadGaugeExtrema())
+        private set
+
+    init {
+        vehicle.readingListener = ::recordGaugeReading
+    }
+
+    private fun recordGaugeReading(field: LiveField, reading: Reading) {
+        if (!trip.running || !reading.valid || reading.measuredAtMs < tripStartedElapsedMs) return
+        val rpm = vehicle.readings[LiveField.RPM].freshNumber(reading.measuredAtMs, 3500L)
+        val old = gaugeExtrema[field]
+        val next = accumulateGaugeExtrema(field, old, reading.numeric, rpm)
+        if (next != null && next != old) gaugeExtrema = gaugeExtrema + (field to next)
+    }
     var startingTrip by mutableStateOf(false)
         private set
     var tripNotice by mutableStateOf("")
@@ -118,6 +133,8 @@ class DashboardRuntime private constructor(private val app: Application) {
         val wall = System.currentTimeMillis()
         val now = SystemClock.elapsedRealtime()
         metrics.start(now, wall)
+        tripStartedElapsedMs = now
+        gaugeExtrema = emptyMap()
         gpsMotion.reset()
         lastCheckpointMs = 0
         trip = metrics.snapshot(now)
@@ -153,6 +170,8 @@ class DashboardRuntime private constructor(private val app: Application) {
     fun resetTrip() {
         if (trip.running || startingTrip) return
         metrics.reset()
+        tripStartedElapsedMs = Long.MAX_VALUE
+        gaugeExtrema = emptyMap()
         trip = TripSnapshot()
         tripNotice = ""
         prefs.edit().clear().apply()
@@ -246,10 +265,30 @@ class DashboardRuntime private constructor(private val app: Application) {
             put("start", s.startUtcMs)
             put("end", s.endUtcMs ?: wall)
             for (state in MotionState.values()) put(state.name, s.duration(state))
+            put("gauge_extrema", JSONObject().apply {
+                for ((field, range) in gaugeExtrema) {
+                    put(field.name, JSONObject().apply {
+                        put("min", range.minimum)
+                        put("max", range.maximum)
+                    })
+                }
+            })
         }
         val edit = prefs.edit().putString("snapshot", json.toString())
         if (sync) edit.commit() else edit.apply()
     }
+
+    private fun loadGaugeExtrema(): Map<LiveField, GaugeExtrema> = runCatching {
+        val json = JSONObject(prefs.getString("snapshot", "{}") ?: "{}")
+        if (!json.optBoolean("started")) return@runCatching emptyMap<LiveField, GaugeExtrema>()
+        val ranges = json.optJSONObject("gauge_extrema") ?: return@runCatching emptyMap<LiveField, GaugeExtrema>()
+        gaugeDetailFields.filter { it != LiveField.GEAR }.mapNotNull { field ->
+            val entry = ranges.optJSONObject(field.name) ?: return@mapNotNull null
+            val min = entry.optDouble("min")
+            val max = entry.optDouble("max")
+            if (min.isFinite() && max.isFinite() && min <= max) field to GaugeExtrema(min, max) else null
+        }.toMap()
+    }.getOrDefault(emptyMap())
 
     private fun loadCheckpoint(): TripSnapshot = runCatching {
         val json = JSONObject(prefs.getString("snapshot", "{}") ?: "{}")

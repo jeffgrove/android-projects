@@ -43,6 +43,8 @@ data class GpsFix(
     val utcMs: Long
 )
 
+data class SensorHardwareInfo(val name: String?, val resolution: Float?, val unit: String)
+
 class DeviceSensorModel(private val app: Application) : AndroidViewModel(app), SensorEventListener {
     private val sensors = app.getSystemService(SensorManager::class.java)
     private val locations = app.getSystemService(LocationManager::class.java)
@@ -95,9 +97,8 @@ class DeviceSensorModel(private val app: Application) : AndroidViewModel(app), S
     private var accelRegistered = false
     private var gravityRegistered = false
 
-    private fun sensorInfo(sensor: Sensor?, unit: String): String =
-        if (sensor == null) "Not available"
-        else "${sensor.name} · resolution ${sensor.resolution} $unit"
+    private fun sensorInfo(sensor: Sensor?, unit: String): SensorHardwareInfo =
+        SensorHardwareInfo(sensor?.name, sensor?.resolution, unit)
 
     private val ticker = object : Runnable {
         override fun run() {

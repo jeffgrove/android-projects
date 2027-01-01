@@ -105,7 +105,12 @@ data class Reading(
 )
 
 fun Reading?.freshNumber(nowMs: Long, maxAgeMs: Long): Double? =
-    this?.takeIf { it.valid && nowMs - it.measuredAtMs in 0L..maxAgeMs }?.numeric?.takeIf { it.isFinite() }
+    this?.takeIf { it.valid && isFreshSample(it.measuredAtMs, nowMs, maxAgeMs) }?.numeric?.takeIf { it.isFinite() }
+
+/** Re-read elapsedRealtime *after* obtaining the sample. A 500 ms UI tick may
+ * be older than the sample even though the sample is already valid. */
+fun Reading?.freshUiNumber(lastUiTickMs: Long, maxAgeMs: Long): Double? =
+    freshNumber(uiObservationTime(lastUiTickMs, SystemClock.elapsedRealtime()), maxAgeMs)
 
 class BluetoothDashboardModel(application: Application) : AndroidViewModel(application) {
     private val bluetooth = ObdBluetooth(application)
@@ -137,6 +142,10 @@ class BluetoothDashboardModel(application: Application) : AndroidViewModel(appli
         private set
     var faultCodes by mutableStateOf<Map<String, List<String>?>?>(null)
         private set
+    var faultReadIncomplete by mutableStateOf(false)
+        private set
+    val hasFaultCodes: Boolean
+        get() = faultCodes?.values?.any { !it.isNullOrEmpty() } == true
 
     var permissionGranted by mutableStateOf(false)
         private set
@@ -156,6 +165,10 @@ class BluetoothDashboardModel(application: Application) : AndroidViewModel(appli
         private set
     var readings by mutableStateOf<Map<LiveField, Reading>>(emptyMap())
         private set
+
+    // Delivered on the main thread for each newly received OBD sample.
+    // Trip statistics need not depend on which page is visible.
+    internal var readingListener: ((LiveField, Reading) -> Unit)? = null
 
     init {
         refreshDevices()
@@ -245,7 +258,7 @@ class BluetoothDashboardModel(application: Application) : AndroidViewModel(appli
         stopRequested.set(false)
         faultRequested.set(false)
         faultReading = false
-        faultCodes = null
+        // A reconnect does not establish that previously reported codes cleared.
         retryWaiting = false
         busy = true
         stopping = false
@@ -307,7 +320,6 @@ class BluetoothDashboardModel(application: Application) : AndroidViewModel(appli
     fun requestFaultCodes() {
         if (!connected || faultReading) return
         faultReading = true
-        faultCodes = null
         faultRequested.set(true)
     }
 
@@ -315,6 +327,8 @@ class BluetoothDashboardModel(application: Application) : AndroidViewModel(appli
         val nextDue = mutableMapOf<LiveField, Long>()
         val rejected = mutableSetOf<LiveField>()
         var lastValid = SystemClock.elapsedRealtime()
+        var hasLiveReading = false
+        var nextFaultCheck = 0L
         while (!stopRequested.get()) {
             for (field in fields) {
                 if (stopRequested.get()) return
@@ -349,7 +363,10 @@ class BluetoothDashboardModel(application: Application) : AndroidViewModel(appli
                     }
                 }
                 nextDue[field] = now + interval
-                if (reading.valid) lastValid = now
+                if (reading.valid) {
+                    lastValid = now
+                    hasLiveReading = true
+                }
                 postLive {
                     readings = readings + (field to reading)
                     if (reading.valid && !connected) {
@@ -358,13 +375,24 @@ class BluetoothDashboardModel(application: Application) : AndroidViewModel(appli
                         connectionPrefs.edit().putString("adapter_address", address).apply()
                         status = "Connected — polling vehicle data"
                     }
+                    readingListener?.invoke(field, reading)
                 }
                 if (now - lastValid > 8_000L) throw java.io.IOException("No valid vehicle data")
             }
-            if (faultRequested.getAndSet(false)) {
+            // Check stored/pending codes on connection, then at a modest cadence.
+            // Manual Read Fault Codes remains available. Never issue a clear command.
+            if (faultRequested.getAndSet(false) ||
+                (hasLiveReading && SystemClock.elapsedRealtime() >= nextFaultCheck)) {
+                postLive { faultReading = true }
                 val codes = link.readFaultCodes()
-                postLive { faultCodes = codes; faultReading = false }
-                // A deliberate diagnostic read can delay live polling; the UI will expire old samples.
+                nextFaultCheck = SystemClock.elapsedRealtime() + 60_000L
+                postLive {
+                    val old = faultCodes.orEmpty()
+                    faultReadIncomplete = codes.values.any { it == null } || old.keys.any { it !in codes }
+                    faultCodes = mergeFaultCodes(old, codes)
+                    faultReading = false
+                }
+                // A diagnostic read may temporarily delay live polling.
                 lastValid = SystemClock.elapsedRealtime()
             }
             if (SystemClock.elapsedRealtime() - lastValid > 8_000L) throw java.io.IOException("No valid vehicle data")
@@ -453,7 +481,7 @@ fun Dashboard(model: BluetoothDashboardModel, requestPermission: () -> Unit, now
 
         LiveField.values().forEach { field ->
             val raw = model.readings[field] ?: Reading()
-            val reading = if (raw.valid && raw.freshNumber(now, field.intervalMs + 5000L) == null)
+            val reading = if (raw.valid && raw.freshUiNumber(now, field.intervalMs + 5000L) == null)
                 Reading(detail = "Data Stale") else raw
             Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Row(
@@ -465,7 +493,7 @@ fun Dashboard(model: BluetoothDashboardModel, requestPermission: () -> Unit, now
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
-                        field.label,
+                        parameterTitle(field.label, field.unit),
                         modifier = Modifier.weight(1f),
                         fontSize = 18.sp,
                         color = Color.White

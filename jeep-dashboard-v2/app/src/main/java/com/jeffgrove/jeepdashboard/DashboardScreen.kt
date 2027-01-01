@@ -30,11 +30,8 @@ import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.SpanStyle
-import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.delay
@@ -51,16 +48,18 @@ private val secondaryText = Color(0xFFA4B2BF)
 private val accent = Color(0xFF7DD4E2)
 private val available = Color(0xFF54C985)
 private val tileShape = RoundedCornerShape(10.dp)
-private val pages = listOf("Dashboard", "Trip", "Gauges", "Diagnostics", "Fault Codes")
+private val pages = listOf("Dashboard", "Trip", "Gauges", "Vehicle Data", "Device Sensors", "Fault Codes")
 
 private fun Modifier.instrumentTile(): Modifier =
     background(surface, tileShape).border(1.dp, border, tileShape)
 
 private fun fmt(pattern: String, vararg values: Any): String = String.format(Locale.US, pattern, *values)
 private fun freshFix(sensors: DeviceSensorModel, now: Long): GpsFix? =
-    sensors.fix?.takeIf { now - it.elapsedNanos / 1_000_000L in 0L..5000L }
+    sensors.fix?.takeIf {
+        isFreshSample(it.elapsedNanos / 1_000_000L, uiObservationTime(now, SystemClock.elapsedRealtime()), 5000L)
+    }
 private fun BluetoothDashboardModel.number(field: LiveField, now: Long): Double? =
-    readings[field].freshNumber(now, if (field in listOf(LiveField.SPEED, LiveField.RPM, LiveField.GEAR)) 3500L
+    readings[field].freshUiNumber(now, if (field in listOf(LiveField.SPEED, LiveField.RPM, LiveField.GEAR)) 3500L
         else field.intervalMs + 5000L)
 
 @Composable
@@ -73,7 +72,6 @@ fun DashboardShell(
     requestLocation: () -> Unit
 ) {
     var page by rememberSaveable { mutableStateOf("Dashboard") }
-    var diagnostic by rememberSaveable { mutableStateOf("Vehicle Data") }
     var now by remember { mutableLongStateOf(SystemClock.elapsedRealtime()) }
     var localTime by remember { mutableStateOf(DateFormat.getTimeFormat(activity).format(Date())) }
     LaunchedEffect(activity) {
@@ -83,7 +81,9 @@ fun DashboardShell(
             delay(500)
         }
     }
-    val openConnection = { diagnostic = "Vehicle Data"; page = "Diagnostics" }
+    val openConnection = { page = "Vehicle Data" }
+    // Accept the legacy page name if Android restores a saved activity state.
+    LaunchedEffect(page) { if (page == "Diagnostics") page = "Vehicle Data" }
 
     Column(Modifier.fillMaxSize().background(background).safeDrawingPadding()) {
         Row(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 3.dp),
@@ -93,41 +93,35 @@ fun DashboardShell(
                 Text("v${BuildConfig.VERSION_NAME}", color = secondaryText, fontSize = 12.sp)
             }
             ConnectionIndicator(vehicle, now, openConnection)
-            Text(localTime, Modifier.weight(1f), color = primaryText, fontSize = 17.sp, textAlign = TextAlign.End)
+            Text(clockAndOutsideTemp(localTime, vehicle.number(LiveField.OUTSIDE, now)),
+                Modifier.weight(1f), color = primaryText, fontSize = 17.sp, textAlign = TextAlign.End)
         }
         Box(Modifier.fillMaxWidth().weight(1f)) {
             when (page) {
-                "Dashboard" -> MainInstruments(vehicle, sensors, runtime, now, requestBluetooth, openConnection)
+                "Dashboard" -> MainInstruments(vehicle, sensors, runtime, now)
                 "Trip" -> TripScreen(activity, runtime)
-                "Gauges" -> GaugeDetails(vehicle, now)
-                "Diagnostics" -> Column(Modifier.fillMaxSize()) {
-                    Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        listOf("Vehicle Data", "Device Sensors").forEach { name ->
-                            Button(modifier = Modifier.weight(1f), onClick = { diagnostic = name },
-                                colors = ButtonDefaults.buttonColors(
-                                    containerColor = if (diagnostic == name) Color(0xFF285A8E) else surface,
-                                    contentColor = primaryText)) { Text(name) }
-                        }
-                    }
-                    Box(Modifier.fillMaxSize().weight(1f)) {
-                        if (diagnostic == "Vehicle Data") Dashboard(vehicle, requestBluetooth, now)
-                        else DeviceSensorScreen(activity, sensors, requestLocation)
-                    }
-                }
+                "Gauges" -> GaugeDetails(vehicle, runtime, now)
+                "Vehicle Data", "Diagnostics" -> Dashboard(vehicle, requestBluetooth, now)
+                "Device Sensors" -> DeviceSensorScreen(activity, sensors, requestLocation)
                 "Fault Codes" -> FaultScreen(vehicle)
             }
+        }
+        if (page == "Dashboard") {
+            DashboardControls(vehicle, runtime, requestBluetooth, openConnection)
         }
         Row(Modifier.fillMaxWidth().background(surface).padding(horizontal = 4.dp, vertical = 3.dp),
             horizontalArrangement = Arrangement.spacedBy(2.dp)) {
             pages.forEach { name ->
                 val selected = page == name
+                val hasFault = name == "Fault Codes" && vehicle.hasFaultCodes
                 Box(Modifier.weight(1f).heightIn(min = 48.dp)
-                    .background(if (selected) Color(0xFF20333E) else surface, RoundedCornerShape(5.dp))
+                    .background(if (hasFault) zoneColor(GaugeZone.CAUTION) else if (selected) Color(0xFF20333E) else surface,
+                        RoundedCornerShape(5.dp))
                     .clickable { page = name }.padding(horizontal = 2.dp, vertical = 10.dp),
                     contentAlignment = Alignment.Center) {
-                    Text(name, color = if (selected) accent else secondaryText, fontSize = 13.sp,
-                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
+                    Text(name, color = if (hasFault) background else if (selected) accent else secondaryText,
+                        fontSize = 13.sp,
+                        fontWeight = if (selected || hasFault) FontWeight.Bold else FontWeight.Normal,
                         textAlign = TextAlign.Center)
                 }
             }
@@ -162,9 +156,7 @@ private fun MainInstruments(
     vehicle: BluetoothDashboardModel,
     sensors: DeviceSensorModel,
     runtime: DashboardRuntime,
-    now: Long,
-    requestBluetooth: () -> Unit,
-    openConnection: () -> Unit
+    now: Long
 ) {
     val fix = freshFix(sensors, now)
     val speed = vehicle.number(LiveField.SPEED, now)
@@ -172,45 +164,19 @@ private fun MainInstruments(
     val rpm = vehicle.number(LiveField.RPM, now)
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val wide = maxWidth >= 600.dp
-        val maxGaugeHeight = if (wide) 218.dp else 166.dp
         val valueSize = if (wide) 50 else 34
-        // On a tablet, measure all non-gauge rows first and share the remaining
-        // space between the two gauge rows. Do not push the Trip Summary off-screen.
-        // Very short windows (including landscape) and large accessibility fonts
-        // retain scrolling rather than compressing the gauges past readability.
+        // Reserve the non-gauge rows and navigation controls first. The remaining
+        // rectangle determines the largest square that fits twice across and down.
+        // Short windows retain scrolling rather than reducing gauges to tiny tiles.
         val fontScale = LocalDensity.current.fontScale
-        val fitHeight = (if (wide) 746 else 690).dp + ((fontScale - 1f).coerceAtLeast(0f) * 240f).dp
+        val fitHeight = (if (wide) 698 else 642).dp + ((fontScale - 1f).coerceAtLeast(0f) * 240f).dp
         val fitDashboard = maxHeight >= fitHeight
+        val shortWindowSide = minOf((maxWidth - 32.dp) / 2f, maxOf(156.dp, maxHeight * .55f))
+            .coerceAtLeast(1.dp)
         val columnModifier = if (fitDashboard) Modifier.fillMaxSize()
             else Modifier.fillMaxSize().verticalScroll(rememberScrollState())
         Column(columnModifier.padding(horizontal = 12.dp, vertical = 3.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            val gaugeRowModifier = if (fitDashboard)
-                Modifier.fillMaxWidth().weight(1f, fill = false).heightIn(max = maxGaugeHeight)
-            else Modifier.fillMaxWidth().height(maxGaugeHeight)
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Button(onClick = {
-                    when {
-                        vehicle.busy || vehicle.retryWaiting -> vehicle.disconnect()
-                        !vehicle.permissionGranted -> requestBluetooth()
-                        else -> {
-                            if (vehicle.selected == null) vehicle.refreshDevices()
-                            if (vehicle.selected != null) vehicle.connect() else openConnection()
-                        }
-                    }
-                }, enabled = !vehicle.stopping, modifier = Modifier.weight(1f).heightIn(min = 48.dp),
-                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = if (vehicle.connected) surface else Color(0xFF285A8E), contentColor = primaryText)) {
-                    Text(when {
-                        vehicle.stopping -> "Disconnecting…"
-                        vehicle.connected -> "Disconnect"
-                        vehicle.busy || vehicle.retryWaiting -> "Cancel Connect"
-                        else -> "Connect"
-                    })
-                }
-                TripAction(runtime, Modifier.weight(1f), compact = true)
-            }
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 InstrumentValue("Speed", speed?.let { fmt("%.1f", it) } ?: "—", "mph", valueSize, wide, Modifier.weight(1.2f))
                 InstrumentValue("Gear", gear ?: "—", "", valueSize, wide, Modifier.weight(.8f))
@@ -221,17 +187,57 @@ private fun MainInstruments(
                 InstrumentValue("Pitch", "—", "deg", if (wide) 34 else 26, wide, Modifier.weight(1f), attitude = true)
                 InstrumentValue("Roll", "—", "deg", if (wide) 34 else 26, wide, Modifier.weight(1f), attitude = true)
             }
-            Row(gaugeRowModifier, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                GaugeCard(GaugeSpec.COOLANT, vehicle.number(LiveField.COOLANT, now), rpm, wide, Modifier.weight(1f).fillMaxHeight())
-                GaugeCard(GaugeSpec.TRANSMISSION, vehicle.number(LiveField.TRANSMISSION, now), rpm, wide, Modifier.weight(1f).fillMaxHeight())
-            }
-            Row(gaugeRowModifier, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                GaugeCard(GaugeSpec.OIL, vehicle.number(LiveField.OIL, now), rpm, wide, Modifier.weight(1f).fillMaxHeight())
-                GaugeCard(GaugeSpec.VOLTAGE, vehicle.number(LiveField.VOLTAGE, now), rpm, wide, Modifier.weight(1f).fillMaxHeight())
+            val gridModifier = if (fitDashboard) Modifier.fillMaxWidth().weight(1f)
+                else Modifier.fillMaxWidth()
+            BoxWithConstraints(gridModifier, contentAlignment = Alignment.Center) {
+                val gap = 8.dp
+                val side = if (fitDashboard) minOf((maxWidth - gap) / 2f, (maxHeight - gap) / 2f)
+                    .coerceAtLeast(1.dp) else shortWindowSide
+                Column(horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(gap)) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(gap)) {
+                        GaugeCard(GaugeSpec.COOLANT, vehicle.number(LiveField.COOLANT, now), rpm, wide, Modifier.size(side))
+                        GaugeCard(GaugeSpec.TRANSMISSION, vehicle.number(LiveField.TRANSMISSION, now), rpm, wide, Modifier.size(side))
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(gap)) {
+                        GaugeCard(GaugeSpec.OIL, vehicle.number(LiveField.OIL, now), rpm, wide, Modifier.size(side))
+                        GaugeCard(GaugeSpec.VOLTAGE, vehicle.number(LiveField.VOLTAGE, now), rpm, wide, Modifier.size(side))
+                    }
+                }
             }
             TripSummary(runtime.trip, wide)
             if (runtime.tripNotice.isNotBlank()) Text(runtime.tripNotice, color = secondaryText, fontSize = 14.sp)
         }
+    }
+}
+
+@Composable
+private fun DashboardControls(
+    vehicle: BluetoothDashboardModel, runtime: DashboardRuntime,
+    requestBluetooth: () -> Unit, openConnection: () -> Unit
+) {
+    Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 2.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Button(onClick = {
+            when {
+                vehicle.busy || vehicle.retryWaiting -> vehicle.disconnect()
+                !vehicle.permissionGranted -> requestBluetooth()
+                else -> {
+                    if (vehicle.selected == null) vehicle.refreshDevices()
+                    if (vehicle.selected != null) vehicle.connect() else openConnection()
+                }
+            }
+        }, enabled = !vehicle.stopping, modifier = Modifier.weight(1f).heightIn(min = 48.dp),
+            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+            colors = ButtonDefaults.buttonColors(
+                containerColor = if (vehicle.connected) surface else Color(0xFF285A8E), contentColor = primaryText)) {
+            Text(when {
+                vehicle.stopping -> "Disconnecting…"
+                vehicle.connected -> "Disconnect"
+                vehicle.busy || vehicle.retryWaiting -> "Cancel Connect"
+                else -> "Connect"
+            })
+        }
+        TripAction(runtime, Modifier.weight(1f), compact = true)
     }
 }
 
@@ -241,11 +247,7 @@ private fun InstrumentValue(label: String, value: String, unit: String, size: In
     Column(modifier.instrumentTile().heightIn(min = if (attitude) 60.dp else if (wide) 90.dp else 76.dp)
         .padding(horizontal = 4.dp, vertical = 4.dp),
         horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
-        val title = buildAnnotatedString {
-            withStyle(SpanStyle(fontWeight = FontWeight.Bold)) { append(label) }
-            if (unit.isNotEmpty()) withStyle(SpanStyle(fontWeight = FontWeight.Normal, color = secondaryText)) { append(" ($unit)") }
-        }
-        Text(title, color = primaryText, fontSize = (if (wide) 19 else 14).sp,
+        Text(parameterTitle(label, unit), color = primaryText, fontSize = (if (wide) 19 else 14).sp,
             lineHeight = (if (wide) 22 else 18).sp, maxLines = 1)
         Text(value, color = if (value.startsWith("—")) secondaryText else primaryText,
             fontSize = size.sp, lineHeight = (size * 1.1f).sp,
@@ -267,13 +269,13 @@ private fun GaugeCard(spec: GaugeSpec, value: Double?, rpm: Double?, wide: Boole
     val numberSize = (if (wide) 34f else 27f) * zone.enlargement
     Column(modifier.instrumentTile().padding(horizontal = 6.dp, vertical = 4.dp),
         horizontalAlignment = Alignment.CenterHorizontally) {
-        Text(spec.label, color = primaryText, fontSize = (if (wide) 19 else 14).sp,
-            fontWeight = FontWeight.Bold, maxLines = 1, textAlign = TextAlign.Center)
+        Text(parameterTitle(spec.label, spec.unit), color = primaryText, fontSize = (if (wide) 19 else 14).sp,
+            maxLines = 2, lineHeight = (if (wide) 22 else 16).sp, textAlign = TextAlign.Center)
         Canvas(Modifier.fillMaxWidth().weight(1f).semantics {
             contentDescription = "${spec.label} gauge, nominal ${spec.nominal} ${spec.unit}"
         }) {
-            val center = Offset(size.width / 2f, size.height - 12.dp.toPx())
-            val radius = minOf(size.width * .35f, center.y - 19.dp.toPx()).coerceAtLeast(1f)
+            val radius = minOf(size.width * .38f, size.height - 38.dp.toPx()).coerceAtLeast(1f)
+            val center = Offset(size.width / 2f, (size.height + radius) / 2f)
             val arcOrigin = Offset(center.x - radius, center.y - radius)
             val arcSize = Size(radius * 2f, radius * 2f)
             fun at(angle: Double, distance: Float): Offset {
@@ -334,17 +336,13 @@ private fun GaugeCard(spec: GaugeSpec, value: Double?, rpm: Double?, wide: Boole
             Text(value?.let { fmt(if (spec == GaugeSpec.VOLTAGE) "%.1f" else "%.0f", it) } ?: "—",
                 color = numberColor, fontSize = numberSize.sp, lineHeight = (numberSize * 1.05f).sp,
                 fontWeight = FontWeight.SemiBold, maxLines = 1)
-            Text(spec.unit, color = secondaryText, fontSize = 14.sp)
         }
     }
 }
 
-private fun duration(milliseconds: Long): String {
-    val seconds = milliseconds / 1000
-    return fmt("%d:%02d:%02d", seconds / 3600, (seconds / 60) % 60, seconds % 60)
-}
-private fun feet(m: Double?) = m?.let { fmt("%,.0f ft", it * 3.280839895) } ?: "—"
-private fun miles(m: Double?) = m?.let { fmt("%.2f mi", it / 1609.344) } ?: "—"
+private fun feet(m: Double?) = m?.let { fmt("%,.0f", it * 3.280839895) } ?: "—"
+private fun miles(m: Double?) = m?.let { fmt("%.2f", it / 1609.344) } ?: "—"
+private fun movingMph(trip: TripSnapshot) = trip.avgMovingMph?.let { fmt("%.1f", it) } ?: "—"
 
 @Composable
 private fun TripSummary(trip: TripSnapshot, wide: Boolean) {
@@ -355,35 +353,26 @@ private fun TripSummary(trip: TripSnapshot, wide: Boolean) {
                 color = if (trip.running) available else secondaryText, fontSize = 13.sp)
         }
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            TripValue("Distance", miles(trip.distanceM), wide, Modifier.weight(1f))
-            TripValue("Trip Time", if (trip.started) duration(trip.elapsedMs) else "—", wide, Modifier.weight(1f))
-            TripValue("Avg Moving Speed", trip.avgMovingMph?.let { fmt("%.1f mph", it) } ?: "—", wide, Modifier.weight(1f))
+            TripValue(ParameterValue("Distance", "mi", miles(trip.distanceM)), wide, Modifier.weight(1f))
+            TripValue(elapsedParameter("Trip Time", trip.elapsedMs.takeIf { trip.started }), wide, Modifier.weight(1f))
+            TripValue(ParameterValue("Avg Moving Speed", "mph", movingMph(trip)), wide, Modifier.weight(1f))
         }
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            TripValue("Elevation Gain", feet(trip.ascentM), wide, Modifier.weight(1f))
-            TripValue("Elevation Loss", feet(trip.descentM), wide, Modifier.weight(1f))
-            TripValue("Stop Time", if (trip.started) duration(trip.stopMs) else "—", wide, Modifier.weight(1f))
+            TripValue(ParameterValue("Elevation Gain", "ft", feet(trip.ascentM)), wide, Modifier.weight(1f))
+            TripValue(ParameterValue("Elevation Loss", "ft", feet(trip.descentM)), wide, Modifier.weight(1f))
+            TripValue(elapsedParameter("Stop Time", trip.stopMs.takeIf { trip.started }), wide, Modifier.weight(1f))
         }
     }
 }
 
 @Composable
-private fun TripValue(label: String, value: String, wide: Boolean, modifier: Modifier) {
+private fun TripValue(parameter: ParameterValue, wide: Boolean, modifier: Modifier) {
     Column(modifier.padding(horizontal = 3.dp, vertical = 1.dp), verticalArrangement = Arrangement.spacedBy(1.dp)) {
-        Text(label, color = secondaryText, fontSize = (if (wide) 14 else 12).sp,
+        Text(parameterTitle(parameter.label, parameter.unit), color = secondaryText, fontSize = (if (wide) 14 else 12).sp,
             lineHeight = (if (wide) 18 else 16).sp,
             modifier = Modifier.heightIn(min = if (wide) 18.dp else 32.dp))
         val baseSize = if (wide) 25 else 17
-        val display = buildAnnotatedString {
-            val index = value.lastIndexOf(' ')
-            if (index > 0) {
-                append(value.substring(0, index))
-                withStyle(SpanStyle(color = secondaryText, fontWeight = FontWeight.Normal, fontSize = (baseSize * .6f).sp)) {
-                    append(value.substring(index))
-                }
-            } else append(value)
-        }
-        Text(display, color = primaryText, fontSize = baseSize.sp, lineHeight = (baseSize * 1.1f).sp,
+        Text(parameter.value, color = primaryText, fontSize = baseSize.sp, lineHeight = (baseSize * 1.1f).sp,
             fontWeight = FontWeight.Medium, maxLines = 1)
     }
 }
@@ -406,12 +395,53 @@ private fun TripScreen(activity: ComponentActivity, runtime: DashboardRuntime) {
     val clock = DateFormat.getDateFormat(activity)
     val time = DateFormat.getTimeFormat(activity)
     fun local(ms: Long?): String = ms?.takeIf { it > 0 }?.let { clock.format(Date(it)) + " " + time.format(Date(it)) } ?: "—"
-    fun d(ms: Long) = if (t.started) duration(ms) else "—"
+    fun d(label: String, ms: Long) = elapsedParameter(label, ms.takeIf { t.started })
+    val summary = listOf(
+        ParameterValue("Distance", "mi", miles(t.distanceM)),
+        d("Trip Time", t.elapsedMs),
+        ParameterValue("Avg Moving Speed", "mph", movingMph(t)),
+        ParameterValue("Start Time", "local", local(t.startUtcMs)),
+        ParameterValue("End Time", "local", local(t.endUtcMs))
+    )
+    val altitude = listOf(
+        ParameterValue("Elevation Gain", "ft", feet(t.ascentM)),
+        ParameterValue("Elevation Loss", "ft", feet(t.descentM)),
+        ParameterValue("Min Elevation", "ft", feet(t.minAltitudeM)),
+        ParameterValue("Max Elevation", "ft", feet(t.maxAltitudeM))
+    )
+    val states = listOf(
+        d("Moving Time", t.movingMs),
+        d("Stop Time", t.stopMs),
+        d("Total Idle Time", t.idleMs)
+    ) + MotionState.values().filter { it != MotionState.MOVING }.map { d(it.label, t.duration(it)) } +
+        listOf(d("Disconnect Time", t.disconnectMs))
+
     BoxWithConstraints(Modifier.fillMaxSize()) {
-        val wide = maxWidth >= 600.dp
-        Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(12.dp),
+        val twoColumns = maxWidth >= 600.dp
+        Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 12.dp, vertical = 6.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            TripSummary(t, wide)
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically) {
+                Text("Trip", color = primaryText, fontSize = 21.sp, fontWeight = FontWeight.Bold)
+                Text(when { t.running -> "Recording"; t.interrupted -> "Interrupted"; t.started -> "Ended"; else -> "Not Started" },
+                    color = if (t.running) available else secondaryText, fontSize = 14.sp)
+            }
+            if (twoColumns) {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        TripSection("Trip Summary", summary)
+                        TripSection("Elevation", altitude)
+                    }
+                    Column(Modifier.weight(1f)) { TripSection("Time Breakdown", states) }
+                }
+            } else {
+                TripSection("Trip Summary", summary)
+                TripSection("Elevation", altitude)
+                TripSection("Time Breakdown", states)
+            }
+            Text("ESS is estimated from zero speed, zero RPM, and actual neutral gear.",
+                color = secondaryText, fontSize = 12.sp)
+            if (runtime.tripNotice.isNotBlank()) Text(runtime.tripNotice, color = secondaryText, fontSize = 14.sp)
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 TripAction(runtime, Modifier.weight(1f))
                 Button(onClick = runtime::resetTrip, enabled = t.started && !t.running && !runtime.startingTrip,
@@ -419,33 +449,60 @@ private fun TripScreen(activity: ComponentActivity, runtime: DashboardRuntime) {
                     Text("Reset Trip")
                 }
             }
-            if (runtime.tripNotice.isNotBlank()) Text(runtime.tripNotice, color = secondaryText, fontSize = 14.sp)
-            DetailRow("Start Time", local(t.startUtcMs))
-            DetailRow("End Time", local(t.endUtcMs))
-            DetailRow("Moving Time", d(t.movingMs))
-            DetailRow("Stop Time", d(t.stopMs))
-            DetailRow("Total Idle Time", d(t.idleMs))
-            MotionState.values().filter { it != MotionState.MOVING }.forEach { state -> DetailRow(state.label, d(t.duration(state))) }
-            DetailRow("Disconnect Time", d(t.disconnectMs))
-            DetailRow("Min Elevation", feet(t.minAltitudeM))
-            DetailRow("Max Elevation", feet(t.maxAltitudeM))
-            Text("ESS is estimated from zero speed, zero RPM, and actual neutral gear.",
-                color = secondaryText, fontSize = 13.sp)
         }
     }
 }
 
 @Composable
-private fun GaugeDetails(vehicle: BluetoothDashboardModel, now: Long) {
-    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(12.dp), verticalArrangement = Arrangement.spacedBy(9.dp)) {
-        Text("Gauge Details", color = primaryText, fontSize = 23.sp)
-        listOf(LiveField.COOLANT, LiveField.TRANSMISSION, LiveField.OIL, LiveField.VOLTAGE, LiveField.INTAKE, LiveField.LOAD,
-            LiveField.THROTTLE, LiveField.RPM, LiveField.GEAR).forEach { field ->
-            val reading = vehicle.readings[field]
-            DetailRow(field.label, if (vehicle.number(field, now) != null) reading?.value ?: "—" else "—")
-            if (!reading?.detail.isNullOrEmpty()) Text(reading?.detail.orEmpty(), color = secondaryText, fontSize = 12.sp)
+private fun TripSection(title: String, entries: List<ParameterValue>) {
+    Column(Modifier.fillMaxWidth()) {
+        Text(title, color = primaryText, fontSize = 17.sp, fontWeight = FontWeight.Bold,
+            modifier = Modifier.padding(top = 4.dp, bottom = 4.dp))
+        for (parameter in entries) {
+            Row(Modifier.fillMaxWidth().padding(vertical = 3.dp), horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically) {
+                Text(parameterTitle(parameter.label, parameter.unit), Modifier.weight(1.15f),
+                    color = secondaryText, fontSize = 14.sp, lineHeight = 17.sp)
+                Text(parameter.value, Modifier.weight(1f), color = primaryText, fontSize = 15.sp, lineHeight = 18.sp,
+                    textAlign = TextAlign.End)
+            }
         }
     }
+}
+
+@Composable
+private fun GaugeDetails(vehicle: BluetoothDashboardModel, runtime: DashboardRuntime, now: Long) {
+    BoxWithConstraints(Modifier.fillMaxSize()) {
+        val wide = maxWidth >= 600.dp
+        Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 12.dp, vertical = 6.dp),
+            verticalArrangement = Arrangement.spacedBy(0.dp)) {
+            Text("Gauge Details", color = primaryText, fontSize = 21.sp, fontWeight = FontWeight.Bold,
+                modifier = Modifier.padding(bottom = 5.dp))
+            Text(if (runtime.trip.running) "Min/Max: Current Trip" else if (runtime.trip.started) "Min/Max: Last Trip" else "Start Trip To Record Min/Max",
+                color = secondaryText, fontSize = 13.sp, modifier = Modifier.padding(bottom = 8.dp))
+            GaugeTableRow("Gauge", "Current", "Min", "Max", wide, heading = true)
+            for (field in gaugeDetailFields) {
+                val range = runtime.gaugeExtrema[field]
+                GaugeTableRow(field.label, field.formatNumber(vehicle.number(field, now)),
+                    field.formatNumber(range?.minimum), field.formatNumber(range?.maximum), wide, unit = field.unit)
+            }
+        }
+    }
+}
+
+@Composable
+private fun GaugeTableRow(label: String, current: String, minimum: String, maximum: String, wide: Boolean, heading: Boolean = false, unit: String = "") {
+    val size = if (wide) 16.sp else 13.sp
+    val weight = if (heading) FontWeight.Bold else FontWeight.Normal
+    Row(Modifier.fillMaxWidth().padding(vertical = if (wide) 7.dp else 5.dp),
+        horizontalArrangement = Arrangement.spacedBy(5.dp), verticalAlignment = Alignment.CenterVertically) {
+        Text(parameterTitle(label, unit), Modifier.weight(2.35f), color = if (heading) primaryText else secondaryText,
+            fontSize = size, lineHeight = (if (wide) 19 else 16).sp)
+        for (v in listOf(current, minimum, maximum)) {
+            Text(v, Modifier.weight(1f), color = primaryText, fontSize = size, fontWeight = weight, textAlign = TextAlign.End)
+        }
+    }
+    Box(Modifier.fillMaxWidth().height(1.dp).background(border))
 }
 
 @Composable
@@ -455,6 +512,8 @@ private fun FaultScreen(vehicle: BluetoothDashboardModel) {
             Text(if (vehicle.faultReading) "Reading Fault Codes…" else "Read Fault Codes")
         }
         if (!vehicle.connected) Text("Connect To OBD First.", color = secondaryText, fontSize = 14.sp)
+        if (vehicle.faultReadIncomplete) Text("Some modules did not reply. Previous reported codes are retained.",
+            color = secondaryText, fontSize = 13.sp)
         vehicle.faultCodes?.forEach { (label, codes) ->
             DetailRow(label, when { codes == null -> "No Valid Reply"; codes.isEmpty() -> "None Reported"; else -> codes.joinToString(", ") })
         }

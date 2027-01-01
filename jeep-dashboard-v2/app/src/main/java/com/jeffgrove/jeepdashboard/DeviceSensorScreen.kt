@@ -21,6 +21,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import java.util.Locale
@@ -84,18 +85,18 @@ private fun GpsPanel(model: DeviceSensorModel, requestPermission: () -> Unit) {
         SensorRow("Satellites Reported", model.satellites?.toString() ?: "—")
         SensorRow("Satellites Used In Fix", model.usedSatellites?.toString() ?: "—")
         Text(model.gnssStatus, color = Color.LightGray, fontSize = 13.sp)
-        SensorRow("Latitude", fix?.let { number("%.6f deg", it.latitude) } ?: "—")
-        SensorRow("Longitude", fix?.let { number("%.6f deg", it.longitude) } ?: "—")
+        SensorRow("Latitude", fix?.let { number("%.6f", it.latitude) } ?: "—", unit = "deg")
+        SensorRow("Longitude", fix?.let { number("%.6f", it.longitude) } ?: "—", unit = "deg")
         SensorRow("Horizontal Accuracy", fix?.horizontalAccuracyM?.let {
-            number("± %.1f m", it)
-        } ?: "—")
-        SensorRow("Altitude (WGS84)", fix?.altitudeM?.let { number("%.1f ft", it * 3.280839895) } ?: "—")
+            number("± %.1f", it)
+        } ?: "—", unit = "m")
+        SensorRow("Altitude WGS84", fix?.altitudeM?.let { number("%.1f", it * 3.280839895) } ?: "—", unit = "ft")
         SensorRow("Vertical Accuracy", fix?.verticalAccuracyM?.let {
-            number("± %.1f m", it)
-        } ?: "—")
-        SensorRow("Ground Speed", fix?.speedMps?.let { number("%.1f mph", it * 2.236936292) } ?: "—")
-        SensorRow("Course Over Ground", fix?.bearingDegrees?.let { number("%.1f deg", it) } ?: "—")
-        SensorRow("Fix Age", model.fixAgeSeconds?.let { "${it}s" } ?: "—")
+            number("± %.1f", it)
+        } ?: "—", unit = "m")
+        SensorRow("Ground Speed", fix?.speedMps?.let { number("%.1f", it * 2.236936292) } ?: "—", unit = "mph")
+        SensorRow("Course Over Ground", fix?.bearingDegrees?.let { number("%.1f", it) } ?: "—", unit = "deg")
+        SensorRow("Fix Age", model.fixAgeSeconds?.toString() ?: "—", unit = "s")
     }
 }
 
@@ -137,18 +138,34 @@ private fun MotionPanel(model: DeviceSensorModel, motion: MotionReading, rotatio
             verticalArrangement = Arrangement.spacedBy(3.dp)
         ) {
             VectorTableRow("Sensor", listOf("X", "Y", "Z"), heading = true)
-            VectorTableRow("Accel\nm/s²", vectorValues(motion.acceleration))
-            VectorTableRow("Android Gravity\nm/s²", vectorValues(motion.rawGravity))
-            VectorTableRow("Gravity Used\nm/s²", vectorValues(gravity))
-            VectorTableRow("Gyroscope\nrad/s", vectorValues(motion.gyro))
+            VectorTableRow("Accel", vectorValues(motion.acceleration), unit = "m/s²")
+            VectorTableRow("Android Gravity", vectorValues(motion.rawGravity), unit = "m/s²")
+            VectorTableRow("Gravity Used", vectorValues(gravity), unit = "m/s²")
+            VectorTableRow("Gyroscope", vectorValues(motion.gyro), unit = "rad/s")
         }
         SensorRow("Acceleration Magnitude", motion.acceleration?.let {
-            number("%.3f m/s²", it.length())
-        } ?: "—")
-        Text("Accelerometer: ${model.accelerometerInfo}", color = Color.LightGray, fontSize = 12.sp)
-        Text("Android Gravity: ${model.gravityInfo}", color = Color.LightGray, fontSize = 12.sp)
-        Text("Gyroscope: ${model.gyroscopeInfo}", color = Color.LightGray, fontSize = 12.sp)
+            number("%.3f", it.length())
+        } ?: "—", unit = "m/s²")
+        HardwareSensorInfo("Accelerometer", model.accelerometerInfo)
+        HardwareSensorInfo("Android Gravity", model.gravityInfo)
+        HardwareSensorInfo("Gyroscope", model.gyroscopeInfo)
     }
+}
+
+@Composable
+private fun HardwareSensorInfo(label: String, info: SensorHardwareInfo) {
+    val text = buildAnnotatedString {
+        append(parameterTitle(label))
+        append(": ")
+        append(info.name ?: "Not Available")
+        if (info.resolution != null) {
+            append(" · ")
+            append(parameterTitle("Resolution", info.unit))
+            append(": ")
+            append(info.resolution.toString())
+        }
+    }
+    Text(text, color = Color.LightGray, fontSize = 12.sp)
 }
 
 @Composable
@@ -157,9 +174,9 @@ private fun AngleValue(label: String, value: Double?, detail: String, modifier: 
         modifier = modifier.background(Color.Black).padding(6.dp),
         verticalArrangement = Arrangement.spacedBy(1.dp)
     ) {
-        Text(label, fontSize = 14.sp, color = Color.LightGray)
+        Text(parameterTitle(label, "deg"), fontSize = 14.sp, color = Color.LightGray)
         Text(
-            value?.takeIf { it.isFinite() }?.let { number("%+.1f deg", it) } ?: "—",
+            value?.takeIf { it.isFinite() }?.let { number("%+.1f", it) } ?: "—",
             color = green, fontSize = 25.sp
         )
         Text(detail, color = Color.LightGray, fontSize = 11.sp)
@@ -171,13 +188,13 @@ private fun vectorValues(vector: SensorVector?): List<String> =
     else listOf(vector.x, vector.y, vector.z).map { number("%+.3f", it) }
 
 @Composable
-private fun VectorTableRow(label: String, values: List<String>, heading: Boolean = false) {
+private fun VectorTableRow(label: String, values: List<String>, heading: Boolean = false, unit: String = "") {
     Row(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.spacedBy(3.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Text(label, modifier = Modifier.weight(1.5f), color = Color.LightGray, fontSize = 12.sp)
+        Text(parameterTitle(label, unit), modifier = Modifier.weight(1.5f), color = Color.LightGray, fontSize = 12.sp)
         values.forEach { value ->
             Text(value, modifier = Modifier.weight(1f),
                 color = if (heading) Color.LightGray else Color.White,
@@ -187,13 +204,13 @@ private fun VectorTableRow(label: String, values: List<String>, heading: Boolean
 }
 
 @Composable
-private fun SensorRow(label: String, value: String) {
+private fun SensorRow(label: String, value: String, unit: String = "") {
     Row(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Text(label, modifier = Modifier.weight(1f), color = Color.LightGray, fontSize = 15.sp)
+        Text(parameterTitle(label, unit), modifier = Modifier.weight(1f), color = Color.LightGray, fontSize = 15.sp)
         Text(value, color = Color.White, fontSize = 16.sp, textAlign = TextAlign.End)
     }
 }

@@ -7,18 +7,19 @@ enum class GaugeZone(val enlargement: Float) {
 data class GaugeBand(val lower: Double, val upper: Double, val zone: GaugeZone)
 
 enum class GaugeSpec(
-    val label: String,
-    val unit: String,
     val field: LiveField,
     val minimum: Double,
     val nominal: Double,
     val maximum: Double,
     val tick: Double
 ) {
-    COOLANT("Coolant Temp", "F", LiveField.COOLANT, 100.0, 210.0, 260.0, 10.0),
-    TRANSMISSION("Transmission Temp", "F", LiveField.TRANSMISSION, 80.0, 185.0, 260.0, 10.0),
-    OIL("Oil Pressure", "psi", LiveField.OIL, 0.0, 30.0, 80.0, 5.0),
-    VOLTAGE("Battery Voltage", "V", LiveField.VOLTAGE, 10.0, 14.0, 16.0, 0.5);
+    COOLANT(LiveField.COOLANT, 100.0, 210.0, 260.0, 10.0),
+    TRANSMISSION(LiveField.TRANSMISSION, 80.0, 185.0, 260.0, 10.0),
+    OIL(LiveField.OIL, 0.0, 30.0, 80.0, 5.0),
+    VOLTAGE(LiveField.VOLTAGE, 10.0, 14.0, 16.0, 0.5);
+
+    val label: String get() = this.field.label
+    val unit: String get() = this.field.unitf
 
     fun angle(value: Double): Double = 90.0 * (value - nominal) / maxOf(nominal - minimum, maximum - nominal)
 
