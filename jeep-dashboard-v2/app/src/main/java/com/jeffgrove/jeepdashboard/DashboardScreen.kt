@@ -48,7 +48,7 @@ private val secondaryText = Color(0xFFA4B2BF)
 private val accent = Color(0xFF7DD4E2)
 private val available = Color(0xFF54C985)
 private val tileShape = RoundedCornerShape(10.dp)
-private val pages = listOf("Dashboard", "Trip", "Gauges", "Vehicle Data", "Device Sensors", "Fault Codes", "Settings")
+private val pages = listOf("Dashboard", "Trip", "Gauges", "Vehicle Data", "Sensors", "FaultCodes", "Settings")
 
 private fun Modifier.instrumentTile(): Modifier =
     background(surface, tileShape).border(1.dp, border, tileShape)
@@ -83,7 +83,14 @@ fun DashboardShell(
     }
     val openConnection = { page = "Vehicle Data" }
     // Accept the legacy page name if Android restores a saved activity state.
-    LaunchedEffect(page) { if (page == "Diagnostics") page = "Vehicle Data" }
+    LaunchedEffect(page) {
+        page = when (page) {
+            "Diagnostics" -> "Vehicle Data"
+            "Device Sensors" -> "Sensors"
+            "Fault Codes" -> "FaultCodes"
+            else -> page
+        }
+    }
 
     Column(Modifier.fillMaxSize().background(background).safeDrawingPadding()) {
         Row(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 3.dp),
@@ -102,8 +109,8 @@ fun DashboardShell(
                 "Trip" -> TripScreen(activity, runtime)
                 "Gauges" -> GaugeDetails(vehicle, runtime, now)
                 "Vehicle Data", "Diagnostics" -> Dashboard(vehicle, requestBluetooth, now)
-                "Device Sensors" -> DeviceSensorScreen(activity, sensors, requestLocation)
-                "Fault Codes" -> FaultScreen(vehicle)
+                "Sensors", "Device Sensors" -> DeviceSensorScreen(activity, sensors, requestLocation)
+                "FaultCodes", "Fault Codes" -> FaultScreen(vehicle)
                 "Settings" -> DashboardSettings(runtime)
             }
         }
@@ -114,7 +121,7 @@ fun DashboardShell(
             horizontalArrangement = Arrangement.spacedBy(2.dp)) {
             pages.forEach { name ->
                 val selected = page == name
-                val hasFault = name == "Fault Codes" && vehicle.hasFaultCodes
+                val hasFault = name == "FaultCodes" && vehicle.hasFaultCodes
                 Box(Modifier.weight(1f).heightIn(min = 48.dp)
                     .background(if (hasFault) zoneColor(GaugeZone.CAUTION) else if (selected) Color(0xFF20333E) else surface,
                         RoundedCornerShape(5.dp))
@@ -184,14 +191,13 @@ private fun MainInstruments(
                     Modifier.weight(1f).fillMaxHeight())
                 InstrumentValue("Gear", gear ?: "—", "", valueSize, wide, Modifier.weight(1f).fillMaxHeight())
                 InstrumentValue("Altitude", feet(fix?.altitudeM?.takeIf { it.isFinite() }),
-                    "ft", if (wide) 44 else 29, wide, Modifier.weight(1f).fillMaxHeight())
+                    "ft", if (wide) 44 else 29, wide, Modifier.weight(1f).fillMaxHeight(),
+                    secondaryValue = "Max: ${feet(runtime.trip.maxAltitudeM)}")
             }
             Row(Modifier.fillMaxWidth().height(inclineHeight), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 // Only a calibrated, fixed-to-vehicle IMU may supply these angles.
                 InclinationCard(runtime.inclineConfig.pitchSpec(), null, now, wide, Modifier.weight(1f).fillMaxHeight())
                 InclinationCard(runtime.inclineConfig.rollSpec(), null, now, wide, Modifier.weight(1f).fillMaxHeight())
-                InstrumentValue("Max Altitude", feet(runtime.trip.maxAltitudeM), "ft", if (wide) 40 else 27,
-                    wide, Modifier.weight(1f).fillMaxHeight(), attitude = true)
             }
             val gridModifier = if (fitDashboard) Modifier.fillMaxWidth().weight(1f) else Modifier.fillMaxWidth()
             BoxWithConstraints(gridModifier, contentAlignment = Alignment.Center) {
@@ -251,8 +257,8 @@ private fun DashboardControls(
 
 @Composable
 private fun InstrumentValue(label: String, value: String, unit: String, size: Int, wide: Boolean, modifier: Modifier,
-                            attitude: Boolean = false) {
-    Column(modifier.instrumentTile().heightIn(min = if (attitude) 60.dp else if (wide) 90.dp else 76.dp)
+                            secondaryValue: String? = null) {
+    Column(modifier.instrumentTile().heightIn(min = if (wide) 90.dp else 76.dp)
         .padding(horizontal = 4.dp, vertical = 4.dp),
         horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
         Text(parameterTitle(label, unit), color = primaryText, fontSize = (if (wide) 19 else 14).sp,
@@ -260,6 +266,10 @@ private fun InstrumentValue(label: String, value: String, unit: String, size: In
         Text(value, color = if (value.startsWith("—")) secondaryText else primaryText,
             fontSize = size.sp, lineHeight = (size * 1.1f).sp,
             fontWeight = FontWeight.SemiBold, maxLines = 1)
+        if (secondaryValue != null) {
+            Text(secondaryValue, color = secondaryText, fontSize = (if (wide) 14 else 11).sp,
+                lineHeight = (if (wide) 17 else 14).sp, maxLines = 1, textAlign = TextAlign.Center)
+        }
     }
 }
 
@@ -384,7 +394,7 @@ private fun GaugeCard(spec: GaugeSpec, value: Double?, rpm: Double?, now: Long, 
                 tick(major, true)
                 val p = at(spec.angle(major), radius + 10.dp.toPx())
                 val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                    color = (if (major == spec.nominal) primaryText else secondaryText).toArgb()
+                    this.color = (if (major == spec.nominal) primaryText else secondaryText).toArgb()
                     textSize = (if (wide) 14 else 12).sp.toPx()
                     textAlign = Paint.Align.CENTER
                     isFakeBoldText = major == spec.nominal
@@ -472,22 +482,26 @@ private fun TripAction(runtime: DashboardRuntime, modifier: Modifier = Modifier,
 @Composable
 private fun TripScreen(activity: ComponentActivity, runtime: DashboardRuntime) {
     val t = runtime.trip
-    val clock = DateFormat.getDateFormat(activity)
-    val time = DateFormat.getTimeFormat(activity)
-    fun local(ms: Long?): String = ms?.takeIf { it > 0 }?.let { clock.format(Date(it)) + " " + time.format(Date(it)) } ?: "—"
+    val dateFormat = DateFormat.getDateFormat(activity)
+    val timeFormat = DateFormat.getTimeFormat(activity)
+    fun localDate(ms: Long?): String = ms?.takeIf { it > 0 }?.let { dateFormat.format(Date(it)) } ?: "—"
+    fun localTime(ms: Long?): String = ms?.takeIf { it > 0 }?.let { timeFormat.format(Date(it)) } ?: "—"
     fun d(label: String, ms: Long) = elapsedParameter(label, ms.takeIf { t.started })
+    fun breakdown(label: String, ms: Long) = d(label, ms).copy(unit = "")
     val summary = listOf(
         ParameterValue("Distance", "mi", miles(t.distanceM)),
         d("Trip Time", t.elapsedMs),
         ParameterValue("Avg Moving Speed", "mph", movingMph(t)),
-        ParameterValue("Start Time", "local", local(t.startUtcMs)),
-        ParameterValue("End Time", "local", local(t.endUtcMs))
+        ParameterValue("Start Date", "", localDate(t.startUtcMs)),
+        ParameterValue("Start Time", "", localTime(t.startUtcMs)),
+        ParameterValue("End Date", "", localDate(t.endUtcMs.takeUnless { t.running })),
+        ParameterValue("End Time", "", localTime(t.endUtcMs.takeUnless { t.running }))
     )
     val altitude = listOf(
-        ParameterValue("Elevation Gain", "ft", feet(t.ascentM)),
-        ParameterValue("Elevation Loss", "ft", feet(t.descentM)),
+        ParameterValue("Max Elevation", "ft", feet(t.maxAltitudeM)),
         ParameterValue("Min Elevation", "ft", feet(t.minAltitudeM)),
-        ParameterValue("Max Elevation", "ft", feet(t.maxAltitudeM))
+        ParameterValue("Elevation Gain", "ft", feet(t.ascentM)),
+        ParameterValue("Elevation Loss", "ft", feet(t.descentM))
     )
     fun angle(value: Double?): String = value?.takeIf { it.isFinite() }?.let { fmt("%.1f", it) } ?: "—"
     val inclination = listOf(
@@ -497,11 +511,11 @@ private fun TripScreen(activity: ComponentActivity, runtime: DashboardRuntime) {
         ParameterValue("Max Roll", "deg", angle(t.maxRollDeg))
     )
     val states = listOf(
-        d("Moving Time", t.movingMs),
-        d("Stop Time", t.stopMs),
-        d("Total Idle Time", t.idleMs)
-    ) + MotionState.values().filter { it != MotionState.MOVING }.map { d(it.label, t.duration(it)) } +
-        listOf(d("Disconnect Time", t.disconnectMs))
+        breakdown("Moving Time", t.movingMs),
+        breakdown("Stop Time", t.stopMs),
+        breakdown("Total Idle Time", t.idleMs)
+    ) + MotionState.values().filter { it != MotionState.MOVING }.map { breakdown(it.label, t.duration(it)) } +
+        listOf(breakdown("Disconnect Time", t.disconnectMs))
 
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val twoColumns = maxWidth >= 600.dp
@@ -531,13 +545,6 @@ private fun TripScreen(activity: ComponentActivity, runtime: DashboardRuntime) {
             Text("ESS is estimated from zero speed, zero RPM, and actual neutral gear.",
                 color = secondaryText, fontSize = 12.sp)
             if (runtime.tripNotice.isNotBlank()) Text(runtime.tripNotice, color = secondaryText, fontSize = 14.sp)
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                TripAction(runtime, Modifier.weight(1f))
-                Button(onClick = runtime::resetTrip, enabled = t.started && !t.running && !runtime.startingTrip,
-                    modifier = Modifier.weight(1f), colors = ButtonDefaults.buttonColors(containerColor = surface, contentColor = primaryText)) {
-                    Text("Reset Trip")
-                }
-            }
         }
     }
 }

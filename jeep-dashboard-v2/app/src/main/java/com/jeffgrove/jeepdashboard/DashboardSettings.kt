@@ -65,17 +65,22 @@ fun DashboardSettings(runtime: DashboardRuntime) {
             fontSize = 14.sp)
 
         Text("Trip Log Backup", color = primary, fontSize = 18.sp, fontWeight = FontWeight.Bold)
-        Text(runtime.backupFolderName ?: "No Backup Folder Selected", color = secondary, fontSize = 14.sp)
+        Text(runtime.backupFolderName, color = secondary, fontSize = 14.sp)
         Text(runtime.backupStatus, color = secondary, fontSize = 13.sp)
-        Text("Select a folder on the SD card. The internal log remains the primary recording.",
+        Text("The default folder is created automatically on a removable SD card. Archive its logs before uninstalling the app.",
+            color = secondary, fontSize = 13.sp)
+        Text("For a custom backup, create a folder on the SD card and select it. Android does not grant access to the card root.",
             color = secondary, fontSize = 13.sp)
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Button(onClick = { folderPicker.launch(runtime.backupFolder) }, enabled = editableStorage) {
-                Text("Select Backup Folder")
+            Button(onClick = { folderPicker.launch(runtime.backupFolder) }, modifier = Modifier.weight(1f),
+                enabled = editableStorage) { Text("Select Custom Folder") }
+            Button(onClick = { runtime.useDefaultBackup() }, modifier = Modifier.weight(1f),
+                enabled = editableStorage && (!runtime.backupEnabled || runtime.backupFolder != null)) {
+                Text("Use Default")
             }
-            Button(onClick = { runtime.configureBackupFolder(null) },
-                enabled = editableStorage && runtime.backupFolder != null) { Text("Disable Backup") }
         }
+        Button(onClick = { runtime.useDefaultBackup(false) },
+            enabled = editableStorage && runtime.backupEnabled) { Text("Disable Backup") }
     }
 }
 

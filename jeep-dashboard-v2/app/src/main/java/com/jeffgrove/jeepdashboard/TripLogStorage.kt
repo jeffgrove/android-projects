@@ -1,9 +1,12 @@
 package com.jeffgrove.jeepdashboard
 
 import android.content.ContentResolver
+import android.content.Context
 import android.net.Uri
+import android.os.Environment
 import android.provider.DocumentsContract
 import java.io.BufferedWriter
+import java.io.File
 import java.io.IOException
 import java.time.Instant
 import java.time.ZoneId
@@ -51,20 +54,6 @@ object TripBackupFolder {
         return result
     }
 
-    /** Bound the initial collision check, so a missing or stalled removable
-     * volume cannot hold up primary logging indefinitely.
-     */
-    fun namesForStart(resolver: ContentResolver, tree: Uri): Set<String> {
-        val task = FutureTask<Set<String>> { names(resolver, tree) }
-        Thread(task, "jeep-sd-filename-check").apply { isDaemon = true; start() }
-        return try {
-            task.get(750L, TimeUnit.MILLISECONDS)
-        } catch (e: Exception) {
-            task.cancel(true)
-            throw IOException("Backup folder could not be checked", e)
-        }
-    }
-
     /** Create a new document only. Never open an existing recording for writing. */
     fun create(resolver: ContentResolver, tree: Uri, filename: String): BufferedWriter {
         check(names(resolver, tree).none { it.equals(filename, ignoreCase = true) }) {
@@ -82,13 +71,66 @@ object TripBackupFolder {
     }
 }
 
+/** A checked backup destination; only a new file may be opened. */
+data class PreparedTripBackup(
+    val names: Set<String>,
+    val openWriter: (String) -> BufferedWriter
+)
+
+object TripBackupStorage {
+    /**
+     * getExternalFilesDirs creates the app-owned directories without SAF grants.
+     * Select only a separate removable, mounted, writable volume; do not mirror
+     * the primary emulated storage into itself.
+     */
+    fun removableDirectory(context: Context, primary: File): File? =
+        context.getExternalFilesDirs("trips").filterNotNull().firstOrNull { candidate ->
+            runCatching {
+                candidate.canonicalFile != primary.canonicalFile &&
+                    Environment.isExternalStorageRemovable(candidate) &&
+                    Environment.getExternalStorageState(candidate) == Environment.MEDIA_MOUNTED &&
+                    candidate.isDirectory && candidate.canWrite()
+            }.getOrDefault(false)
+        }
+
+    fun fileDestination(directory: File): PreparedTripBackup {
+        val names = directory.list()?.toSet() ?: throw IOException("SD backup folder unavailable")
+        return PreparedTripBackup(names) { filename ->
+            // Atomic create: an existing recording is never opened for writing.
+            val currentNames = directory.list() ?: throw IOException("SD backup folder unavailable")
+            check(currentNames.none { it.equals(filename, ignoreCase = true) }) { "Backup filename already exists" }
+            val file = File(directory, filename)
+            check(file.createNewFile()) { "Backup filename already exists" }
+            file.bufferedWriter(Charsets.UTF_8)
+        }
+    }
+
+    fun prepare(context: Context, primary: File, customFolder: Uri?): PreparedTripBackup? {
+        val task = FutureTask<PreparedTripBackup?> {
+            if (customFolder != null) {
+                val resolver = context.contentResolver
+                PreparedTripBackup(TripBackupFolder.names(resolver, customFolder)) { filename ->
+                    TripBackupFolder.create(resolver, customFolder, filename)
+                }
+            } else {
+                removableDirectory(context, primary)?.let(::fileDestination)
+            }
+        }
+        Thread(task, "jeep-sd-filename-check").apply { isDaemon = true; start() }
+        return try {
+            task.get(750L, TimeUnit.MILLISECONDS)
+        } catch (e: Exception) {
+            task.cancel(true)
+            throw IOException("Backup folder could not be checked", e)
+        }
+    }
+}
+
 /** Write a secondary copy away from the UI and primary log. If the provider
  * stalls or fails, the bounded queue prevents it from blocking trip recording.
  */
 class SdTripMirror(
-    resolver: ContentResolver,
-    tree: Uri,
-    filename: String,
+    openWriter: () -> BufferedWriter,
     private val report: (String, Boolean) -> Unit
 ) {
     private val pending = ArrayBlockingQueue<String>(512)
@@ -102,7 +144,7 @@ class SdTripMirror(
     init {
         Thread({
             try {
-                TripBackupFolder.create(resolver, tree, filename).use { out ->
+                openWriter().use { out ->
                     if (!failed.get()) report("SD Backup Recording", false)
                     while (!failed.get() && (!finished || pending.isNotEmpty())) {
                         val line = pending.poll(250L, TimeUnit.MILLISECONDS) ?: continue

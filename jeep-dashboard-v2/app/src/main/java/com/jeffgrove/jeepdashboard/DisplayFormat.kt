@@ -23,10 +23,11 @@ fun elapsedParameter(label: String, milliseconds: Long?): ParameterValue {
     return ParameterValue(label, unit, value)
 }
 
-/** Compact header: omit the outside temperature until a valid reading is available. */
-fun clockAndOutsideTemp(localTime: String, outsideF: Double?): String =
-    if (outsideF == null || !outsideF.isFinite()) localTime
-    else "$localTime / ${LiveField.OUTSIDE.formatNumber(outsideF)} ${LiveField.OUTSIDE.unit}"
+/** The clock's outside-temperature suffix is the sole uppercase F exception. */
+fun clockAndOutsideTemp(localTime: String, outsideF: Double?): String {
+    val value = outsideF?.takeIf { it.isFinite() }?.let { LiveField.OUTSIDE.formatNumber(it) } ?: "-"
+    return "$localTime / $value F"
+}
 
 /** A UI tick triggers expiration/recomposition, but can predate a new sample. */
 fun uiObservationTime(lastUiTickMs: Long, observationMs: Long): Long =

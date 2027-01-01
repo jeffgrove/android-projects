@@ -6,13 +6,13 @@ import org.junit.Test
 
 class DisplayFormatTest {
     @Test
-    fun clockShowsOnlyValidOutsideTempWithLowercaseF() {
-        assertEquals("6:30 PM / 45 f", clockAndOutsideTemp("6:30 PM", 44.6))
-        assertEquals("6:30 PM / -4 f", clockAndOutsideTemp("6:30 PM", -4.0))
-        assertEquals("6:30 PM / 0 f", clockAndOutsideTemp("6:30 PM", 0.0))
-        assertEquals("6:30 PM", clockAndOutsideTemp("6:30 PM", null))
-        assertEquals("6:30 PM", clockAndOutsideTemp("6:30 PM", Double.NaN))
-        assertEquals("6:30 PM", clockAndOutsideTemp("6:30 PM", Double.POSITIVE_INFINITY))
+    fun clockShowsOutsideTempWithUppercaseFAndUnavailablePlaceholder() {
+        assertEquals("6:30 PM / 45 F", clockAndOutsideTemp("6:30 PM", 44.6))
+        assertEquals("6:30 PM / -4 F", clockAndOutsideTemp("6:30 PM", -4.0))
+        assertEquals("6:30 PM / 0 F", clockAndOutsideTemp("6:30 PM", 0.0))
+        assertEquals("6:30 PM / - F", clockAndOutsideTemp("6:30 PM", null))
+        assertEquals("6:30 PM / - F", clockAndOutsideTemp("6:30 PM", Double.NaN))
+        assertEquals("6:30 PM / - F", clockAndOutsideTemp("6:30 PM", Double.POSITIVE_INFINITY))
     }
 
     @Test
