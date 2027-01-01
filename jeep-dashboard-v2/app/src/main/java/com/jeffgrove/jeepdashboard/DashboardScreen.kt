@@ -52,7 +52,7 @@ private val available = Color(0xFF54C985)
 private val gaugeBandThickness = 18.dp
 private val tileShape = RoundedCornerShape(10.dp)
 private val pages = listOf("Dashboard", "Trip", "Data", "FaultCodes", "Logs")
-private val menuPages = listOf("Vehicle Data", "Sensors", "Settings")
+private val menuPages = listOf("OBD Connection", "Sensors", "Fuel Data", "Settings")
 
 private fun Modifier.instrumentTile(): Modifier =
     background(surface, tileShape).border(1.dp, border, tileShape)
@@ -63,8 +63,7 @@ private fun freshFix(sensors: DeviceSensorModel, now: Long): GpsFix? =
         isFreshSample(it.elapsedNanos / 1_000_000L, uiObservationTime(now, SystemClock.elapsedRealtime()), 5000L)
     }
 private fun BluetoothDashboardModel.number(field: LiveField, now: Long): Double? =
-    readings[field].freshUiNumber(now, if (field in listOf(LiveField.SPEED, LiveField.RPM, LiveField.GEAR)) 3500L
-        else field.intervalMs + 5000L)
+    readings[field].freshUiNumber(now, field.freshnessMs)
 
 @Composable
 fun DashboardShell(
@@ -86,11 +85,11 @@ fun DashboardShell(
             delay(500)
         }
     }
-    val openConnection = { menuExpanded = false; page = "Vehicle Data" }
+    val openConnection = { menuExpanded = false; page = "OBD Connection" }
     // Accept the legacy page name if Android restores a saved activity state.
     LaunchedEffect(page) {
         page = when (page) {
-            "Diagnostics" -> "Vehicle Data"
+            "Diagnostics", "Vehicle Data" -> "OBD Connection"
             "Device Sensors" -> "Sensors"
             "Fault Codes" -> "FaultCodes"
             "Gauges" -> "Data"
@@ -122,12 +121,17 @@ fun DashboardShell(
                 }
             }
         }
+        if (page in menuPages) {
+            Text(page, color = primaryText, fontSize = 21.sp, fontWeight = FontWeight.Bold,
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 5.dp))
+        }
         Box(Modifier.fillMaxWidth().weight(1f)) {
             when (page) {
                 "Dashboard" -> MainInstruments(vehicle, sensors, runtime, now)
                 "Trip" -> TripScreen(activity, runtime)
                 "Data", "Gauges" -> GaugeDetails(vehicle, runtime, now)
-                "Vehicle Data", "Diagnostics" -> Dashboard(vehicle, requestBluetooth, now)
+                "OBD Connection", "Vehicle Data", "Diagnostics" -> ObdConnectionScreen(vehicle, requestBluetooth)
+                "Fuel Data" -> FuelDataScreen(vehicle, runtime, now)
                 "Sensors", "Device Sensors" -> DeviceSensorScreen(activity, sensors, requestLocation)
                 "FaultCodes", "Fault Codes" -> FaultScreen(vehicle)
                 "Settings" -> DashboardSettings(runtime)
@@ -649,36 +653,114 @@ private fun TripSection(title: String, entries: List<ParameterValue>, wide: Bool
 @Composable
 private fun GaugeDetails(vehicle: BluetoothDashboardModel, runtime: DashboardRuntime, now: Long) {
     BoxWithConstraints(Modifier.fillMaxSize()) {
-        val wide = maxWidth >= 600.dp
-        Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 12.dp, vertical = 6.dp),
-            verticalArrangement = Arrangement.spacedBy(0.dp)) {
-            Text("Vehicle Data Summary", color = primaryText, fontSize = 21.sp, fontWeight = FontWeight.Bold,
-                modifier = Modifier.padding(bottom = 5.dp))
+        val fontScale = LocalDensity.current.fontScale
+        // Fit the target tablet and ordinary portrait phones without scrolling.
+        // Provide an accessibility fallback only for unusually short windows or enlarged system text.
+        val compact = maxWidth < 480.dp || maxHeight < 690.dp
+        val useScroll = maxHeight < (if (compact) 620 * fontScale else 695 * fontScale).dp
+        val body = if (useScroll) Modifier.fillMaxSize().verticalScroll(rememberScrollState()) else Modifier.fillMaxSize()
+        val size = if (compact) 12 else 15
+        val rowPadding = if (compact) 4 else 6
+        val torque = calculatedEngineTorque(vehicle.number(LiveField.ACTUAL_TORQUE, now),
+            vehicle.number(LiveField.REFERENCE_TORQUE, now))
+        val horsepower = calculatedHorsepower(torque, vehicle.number(LiveField.RPM, now))
+        Column(body.padding(horizontal = 12.dp, vertical = 5.dp)) {
             Text(if (runtime.trip.running) "Min/Max: Current Trip" else if (runtime.trip.started) "Min/Max: Last Trip" else "Start Trip To Record Min/Max",
-                color = secondaryText, fontSize = 13.sp, modifier = Modifier.padding(bottom = 8.dp))
-            GaugeTableRow("Gauge", "Current", "Min", "Max", wide, heading = true)
-            for (field in gaugeDetailFields) {
-                val range = runtime.gaugeExtrema[field]
-                GaugeTableRow(field.label, field.formatNumber(vehicle.number(field, now)),
-                    field.formatNumber(range?.minimum), field.formatNumber(range?.maximum), wide, unit = field.unit)
+                color = secondaryText, fontSize = 12.sp, modifier = Modifier.padding(bottom = 4.dp))
+            GaugeTableRow("Parameter", "Current", "Min", "Max", size, rowPadding, heading = true)
+            DataSectionHeading("Vehicle Gauges", size)
+            for (field in listOf(LiveField.COOLANT, LiveField.TRANSMISSION, LiveField.OIL, LiveField.VOLTAGE)) {
+                GaugeFieldRow(field, field.label, vehicle, runtime, now, size, rowPadding)
+            }
+            DataSectionHeading("Engine Performance", size)
+            for (field in listOf(LiveField.RPM, LiveField.LOAD, LiveField.THROTTLE, LiveField.RELATIVE_THROTTLE, LiveField.ACTUAL_TORQUE)) {
+                val label = when (field) {
+                    LiveField.RPM -> "Engine RPM"
+                    LiveField.ACTUAL_TORQUE -> "Engine Torque"
+                    else -> field.label
+                }
+                GaugeFieldRow(field, label, vehicle, runtime, now, size, rowPadding)
+            }
+            for ((metric, value) in listOf(CalculatedPerformance.TORQUE to torque, CalculatedPerformance.HORSEPOWER to horsepower)) {
+                val range = runtime.calculatedExtrema[metric]
+                GaugeTableRow(metric.label, displayDecimal(value, 0), displayDecimal(range?.minimum, 0),
+                    displayDecimal(range?.maximum, 0), size, rowPadding, unit = metric.unit)
+            }
+            GaugeFieldRow(LiveField.IGNITION_TIMING, LiveField.IGNITION_TIMING.label,
+                vehicle, runtime, now, size, rowPadding)
+            val time = elapsedParameter("Engine Runtime", vehicle.number(LiveField.ENGINE_RUNTIME, now)?.let { (it * 1000L).toLong() })
+            GaugeTableRow(time.label, time.value, "", "", size, rowPadding, unit = time.unit)
+            DataSectionHeading("Air Intake", size)
+            for (field in listOf(LiveField.OUTSIDE, LiveField.INTAKE, LiveField.BAROMETRIC_PRESSURE, LiveField.MANIFOLD_PRESSURE)) {
+                GaugeFieldRow(field, if (field == LiveField.OUTSIDE) "Outside Air Temp" else field.label,
+                    vehicle, runtime, now, size, rowPadding)
             }
         }
     }
 }
 
 @Composable
-private fun GaugeTableRow(label: String, current: String, minimum: String, maximum: String, wide: Boolean, heading: Boolean = false, unit: String = "") {
-    val size = if (wide) 16.sp else 13.sp
+private fun DataSectionHeading(label: String, size: Int) {
+    Text(label, color = primaryText, fontSize = (size + 2).sp, fontWeight = FontWeight.Bold,
+        modifier = Modifier.fillMaxWidth().padding(top = 7.dp, bottom = 2.dp))
+}
+
+@Composable
+private fun GaugeFieldRow(field: LiveField, label: String, vehicle: BluetoothDashboardModel,
+                          runtime: DashboardRuntime, now: Long, size: Int, rowPadding: Int) {
+    val range = runtime.gaugeExtrema[field]
+    GaugeTableRow(label, field.formatNumber(vehicle.number(field, now)),
+        field.formatNumber(range?.minimum), field.formatNumber(range?.maximum), size, rowPadding, unit = field.unit)
+}
+
+@Composable
+private fun GaugeTableRow(label: String, current: String, minimum: String, maximum: String,
+                          size: Int, rowPadding: Int, heading: Boolean = false, unit: String = "") {
     val weight = if (heading) FontWeight.Bold else FontWeight.Normal
-    Row(Modifier.fillMaxWidth().padding(vertical = if (wide) 7.dp else 5.dp),
+    Row(Modifier.fillMaxWidth().padding(vertical = rowPadding.dp),
         horizontalArrangement = Arrangement.spacedBy(5.dp), verticalAlignment = Alignment.CenterVertically) {
-        Text(parameterTitle(label, unit), Modifier.weight(2.35f), color = if (heading) primaryText else secondaryText,
-            fontSize = size, lineHeight = (if (wide) 19 else 16).sp)
+        Text(parameterTitle(if (heading) label else "  $label", unit), Modifier.weight(2.9f),
+            color = if (heading) primaryText else secondaryText, fontSize = size.sp,
+            lineHeight = (size + 3).sp)
         for (v in listOf(current, minimum, maximum)) {
-            Text(v, Modifier.weight(1f), color = primaryText, fontSize = size, fontWeight = weight, textAlign = TextAlign.End)
+            Text(v, Modifier.weight(1f), color = primaryText, fontSize = size.sp,
+                fontWeight = weight, textAlign = TextAlign.End, maxLines = 1)
         }
     }
     Box(Modifier.fillMaxWidth().height(1.dp).background(border))
+}
+
+private fun displayDecimal(value: Double?, places: Int): String =
+    value?.takeIf { it.isFinite() }?.let { fmt("%.${places}f", it) } ?: "—"
+
+@Composable
+private fun FuelDataScreen(vehicle: BluetoothDashboardModel, runtime: DashboardRuntime, now: Long) {
+    val level = vehicle.number(LiveField.FUEL_LEVEL, now)
+    val rate = vehicle.number(LiveField.FUEL_RATE, now)
+    val fuel = runtime.fuelTrip
+    val data = listOf(
+        ParameterValue("Fuel Level", "%", displayDecimal(level, 1)),
+        ParameterValue("Fuel Remaining", "gal", displayDecimal(estimatedFuelRemaining(runtime.fuelTankCapacityGal, level), 1)),
+        ParameterValue("Fuel Rate", "gal/hr", displayDecimal(rate, 2)),
+        ParameterValue("Instant Fuel Economy", "mpg", displayDecimal(instantFuelEconomy(vehicle.number(LiveField.SPEED, now), rate), 1)),
+        ParameterValue("Avg Fuel Economy", "mpg", displayDecimal(fuel.avgMpg, 1)),
+        ParameterValue("Fuel Used", "gal", displayDecimal(fuel.usedGal, 2)),
+        ParameterValue("Fuel Used While Idling", "gal", displayDecimal(fuel.idleGal, 2)),
+        ParameterValue("Fuel Pressure", "psi", displayDecimal(vehicle.number(LiveField.FUEL_PRESSURE, now), 1))
+    )
+    Column(Modifier.fillMaxSize().padding(horizontal = 12.dp, vertical = 6.dp)) {
+        for (parameter in data) {
+            Row(Modifier.fillMaxWidth().padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text(parameterTitle(parameter.label, parameter.unit), color = secondaryText,
+                    fontSize = 17.sp, modifier = Modifier.weight(3f))
+                Text(parameter.value, color = primaryText, fontSize = 19.sp,
+                    fontWeight = FontWeight.Medium, textAlign = TextAlign.End, modifier = Modifier.weight(1f))
+            }
+            TripDivider()
+        }
+        if (fuel.hasGaps) Text("Fuel Totals And Avg MPG Use Available Data Only.",
+            color = secondaryText, fontSize = 12.sp, modifier = Modifier.padding(top = 8.dp))
+    }
 }
 
 @Composable

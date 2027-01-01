@@ -44,25 +44,6 @@ fun tripLogDirectories(context: Context): List<File> {
     return listOfNotNull(primary, privateDirectory).distinctBy { it.canonicalPath }
 }
 
-/** Existing telemetry columns retain their names and relative order. The app
- * version now belongs to the filename; new columns are appended. */
-object TripLogSchema {
-    val columns = listOf(
-        "android_utc", "gps_utc", "elapsed_s", "obd_speed_mph", "gps_speed_mph",
-        "trip_speed_mph", "speed_source", "gear", "rpm", "latitude", "longitude",
-        "altitude_ft", "coolant_f", "transmission_f", "oil_psi", "battery_v",
-        "obd_connected", "motion_state", "distance_mi", "elevation_gain_ft", "elevation_loss_ft",
-        "gps_horizontal_accuracy_m", "gps_vertical_accuracy_m", "gps_speed_accuracy_mps",
-        "gps_fix_age_ms", "outside_temp_f", "absolute_throttle_pct", "relative_throttle_pct"
-    ) + logOnlyFields.map { requireNotNull(it.logOnlyColumn) }
-    val header: String get() = columns.joinToString("\t") + "\n"
-
-    fun line(values: List<Any?>): String {
-        require(values.size == columns.size) { "Trip log column count mismatch" }
-        return values.joinToString("\t") { it?.toString() ?: "" } + "\n"
-    }
-}
-
 object TripLogFiles {
     private fun File.isRecording(): Boolean = isFile &&
         name.startsWith("trip_", ignoreCase = true) && name.endsWith(".tsv", ignoreCase = true)
@@ -90,7 +71,8 @@ object TripLogFiles {
     /** Copies closed recordings to a private cache directory for the Android
      * share sheet. A single file is kept as TSV; a multi-selection is zipped.
      * Original recordings are never modified or deleted. */
-    fun prepareShare(cacheRoot: File, recordings: List<File>, utcMs: Long = System.currentTimeMillis()): File {
+    fun prepareShare(cacheRoot: File, recordings: List<File>, format: TelemetryFormat = TelemetryFormat.SIMPLE,
+                     utcMs: Long = System.currentTimeMillis()): File {
         val selected = recordings.distinctBy { it.canonicalPath }
         require(selected.isNotEmpty() && selected.all { it.isRecording() && it.canRead() }) {
             "Select Available Trip Recordings"
@@ -102,23 +84,35 @@ object TripLogFiles {
         }?.forEach { runCatching { it.deleteRecursively() } }
         val staging = Files.createTempDirectory(cacheRoot.toPath(), "share-").toFile()
         try {
+            fun exportBase(file: File) = file.nameWithoutExtension + "_" + format.suffix
+            fun project(file: File, target: File) {
+                file.reader(Charsets.UTF_8).use { source ->
+                    target.writer(Charsets.UTF_8).use { destination ->
+                        TripLogSchema.project(source, destination, format)
+                    }
+                }
+            }
             if (selected.size == 1) {
                 val source = selected.single()
-                return source.copyTo(File(staging, source.name), overwrite = false)
+                return File(staging, exportBase(source) + ".tsv").also { project(source, it) }
             }
-            val destination = File(staging, TripLogNames.base(utcMs).replaceFirst("trip_", "trips_") + ".zip")
+            val destination = File(staging, TripLogNames.base(utcMs).replaceFirst("trip_", "trips_") +
+                "_" + format.suffix + ".zip")
             val used = mutableSetOf<String>()
             ZipOutputStream(destination.outputStream().buffered()).use { zip ->
                 for (file in selected) {
-                    var name = file.name
-                    val base = name.substringBeforeLast(".")
+                    val base = exportBase(file)
+                    var name = base + ".tsv"
                     var index = 1
                     while (!used.add(name.lowercase(Locale.ROOT))) {
                         name = TripLogNames.candidate(base, index++)
                     }
+                    val projected = File(staging, name)
+                    project(file, projected)
                     zip.putNextEntry(ZipEntry(name))
-                    file.inputStream().buffered().use { it.copyTo(zip) }
+                    projected.inputStream().buffered().use { it.copyTo(zip) }
                     zip.closeEntry()
+                    projected.delete()
                 }
             }
             return destination

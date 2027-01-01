@@ -23,14 +23,14 @@ enum class LiveField(
     OIL("Oil Pressure", null, 1, 1500),
     RELATIVE_THROTTLE("Relative Throttle", 0x45, 1, 1000),
 
-    // Experimental standard PIDs. Log only until vehicle testing confirms
-    // which measurements are supported and useful. No new enhanced DIDs.
+    // Standard PID telemetry; supported readings may also appear on the Data
+    // or Fuel Data page. No new enhanced DIDs.
     OIL_TEMP("Engine Oil Temp", 0x5C, 1, 30_000, "engine_oil_temp_f"),
     FUEL_LEVEL("Fuel Level", 0x2F, 1, 30_000, "fuel_level_pct"),
-    FUEL_RATE("Fuel Rate", 0x5E, 2, 30_000, "fuel_rate_gal_per_hr"),
-    ENGINE_RUNTIME("Engine Runtime", 0x1F, 2, 30_000, "engine_runtime_s"),
+    FUEL_RATE("Fuel Rate", 0x5E, 2, 1000, "fuel_rate_gal_per_hr"),
+    ENGINE_RUNTIME("Engine Runtime", 0x1F, 2, 1000, "engine_runtime_s"),
     ACCELERATOR_PEDAL("Relative Accelerator Pedal Position", 0x5A, 1, 30_000, "relative_accelerator_pedal_pct"),
-    ACTUAL_TORQUE("Actual Engine Torque", 0x62, 1, 30_000, "actual_engine_torque_pct"),
+    ACTUAL_TORQUE("Actual Engine Torque", 0x62, 1, 1000, "actual_engine_torque_pct"),
     REQUESTED_TORQUE("Requested Engine Torque", 0x61, 1, 30_000, "requested_engine_torque_pct"),
     REFERENCE_TORQUE("Reference Engine Torque", 0x63, 2, 30_000, "reference_engine_torque_lb_ft"),
     BAROMETRIC_PRESSURE("Barometric Pressure", 0x33, 1, 30_000, "barometric_pressure_psi"),
@@ -45,6 +45,12 @@ enum class LiveField(
     CATALYST_TEMP_2("Catalyst Temp Bank 2", 0x3D, 2, 30_000, "catalyst_temp_bank2_sensor1_f");
 
     val logOnly: Boolean get() = logOnlyColumn != null
+    val backgroundPoll: Boolean get() = logOnly && intervalMs > 1000L
+    val freshnessMs: Long get() = when (this) {
+        SPEED, RPM, GEAR -> 3500L
+        FUEL_RATE, ACTUAL_TORQUE, ENGINE_RUNTIME -> 2500L
+        else -> intervalMs + 5000L
+    }
 
     fun numeric(raw: Int): Double = when (this) {
         RPM -> raw / 4.0
@@ -87,7 +93,7 @@ enum class LiveField(
         if (value == null || !value.isFinite()) return "—"
         if (this == GEAR) return gearLabel(value.toInt()) ?: "—"
         val format = when (this) {
-            SPEED, LOAD, THROTTLE, RELATIVE_THROTTLE, VOLTAGE -> "%.1f"
+            SPEED, LOAD, THROTTLE, RELATIVE_THROTTLE, VOLTAGE, BAROMETRIC_PRESSURE, MANIFOLD_PRESSURE, IGNITION_TIMING -> "%.1f"
             else -> "%.0f"
         }
         return String.format(Locale.US, format, value)
@@ -96,8 +102,8 @@ enum class LiveField(
     fun format(raw: Int): String = formatNumber(numeric(raw))
 }
 
-// One shared, explicitly ordered list defines both log-only polling and the
-// appended TSV columns. Do not reorder when more fields are added.
+// Additional standard PIDs with named TSV columns; export order is independent
+// of this polling list and is defined by TripLogSchema.
 val logOnlyFields: List<LiveField> = LiveField.values().filter { it.logOnly }
 
 fun gearLabel(code: Int): String? = when (code) {

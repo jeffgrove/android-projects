@@ -20,7 +20,7 @@
         android:dataExtractionRules="@xml/data_extraction_rules"
         android:fullBackupContent="@xml/backup_rules"
         android:icon="@mipmap/jeep_dashboard_launcher"
-        android:label="@string/app_name"
+        android:label="@string/jeep_dash_launcher_label"
         android:roundIcon="@mipmap/jeep_dashboard_launcher"
         android:supportsRtl="true"
         android:theme="@style/Theme.JeepDashboard">
@@ -40,7 +40,7 @@
         <activity
             android:name=".MainActivity"
             android:exported="true"
-            android:label="@string/app_name"
+            android:label="@string/jeep_dash_launcher_label"
             android:theme="@style/Theme.JeepDashboard"
             android:windowSoftInputMode="adjustResize">
             <intent-filter>

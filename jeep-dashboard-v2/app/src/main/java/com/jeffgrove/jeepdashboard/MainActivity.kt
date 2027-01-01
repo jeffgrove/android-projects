@@ -325,10 +325,10 @@ class BluetoothDashboardModel(application: Application) : AndroidViewModel(appli
 
     private fun poll(link: ObdSession, fields: List<LiveField>, address: String) {
         val nextDue = mutableMapOf<LiveField, Long>()
-        // Keep the existing dashboard sweep first, and spread experimental
-        // requests over 30 seconds. At most one log-only request per sweep.
-        val regular = fields.filterNot { it.logOnly }
-        val experimental = fields.filter { it.logOnly }
+        // Poll the dashboard and fast fuel/torque/runtime fields each time due.
+        // Spread slow diagnostic requests over 30 seconds, at most one per sweep.
+        val regular = fields.filterNot { it.backgroundPoll }
+        val experimental = fields.filter { it.backgroundPoll }
         val orderedFields = regular + experimental
         val startedAt = SystemClock.elapsedRealtime()
         experimental.forEachIndexed { index, field ->
@@ -342,10 +342,10 @@ class BluetoothDashboardModel(application: Application) : AndroidViewModel(appli
             var experimentalPolled = false
             for (field in orderedFields) {
                 if (stopRequested.get()) return
-                if (field.logOnly && experimentalPolled) continue
+                if (field.backgroundPoll && experimentalPolled) continue
                 if (field in rejected || SystemClock.elapsedRealtime() < (nextDue[field] ?: 0L)) continue
 
-                if (field.logOnly) experimentalPolled = true
+                if (field.backgroundPoll) experimentalPolled = true
                 val reply = if (field.pid == null) link.readDid(field) else link.readStandard(field)
                 val now = SystemClock.elapsedRealtime()
                 var interval = field.intervalMs
@@ -456,7 +456,7 @@ class BluetoothDashboardModel(application: Application) : AndroidViewModel(appli
 }
 
 @Composable
-fun Dashboard(model: BluetoothDashboardModel, requestPermission: () -> Unit, now: Long) {
+fun ObdConnectionScreen(model: BluetoothDashboardModel, requestPermission: () -> Unit) {
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -491,40 +491,15 @@ fun Dashboard(model: BluetoothDashboardModel, requestPermission: () -> Unit, now
             DashboardButton("Connect", enabled = model.selected != null, onClick = model::connect)
         }
 
-        LiveField.values().filterNot { it.logOnly }.forEach { field ->
-            val raw = model.readings[field] ?: Reading()
-            val reading = if (raw.valid && raw.freshUiNumber(now, field.intervalMs + 5000L) == null)
-                Reading(detail = "Data Stale") else raw
-            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .background(Color(0xFF161616))
-                        .padding(horizontal = 12.dp, vertical = 10.dp),
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        parameterTitle(field.label, field.unit),
-                        modifier = Modifier.weight(1f),
-                        fontSize = 18.sp,
-                        color = Color.White
-                    )
-                    Text(
-                        reading.value,
-                        fontSize = 22.sp,
-                        textAlign = TextAlign.End,
-                        color = if (reading.valid) Color(0xFF81C995) else Color.LightGray
-                    )
-                }
-                if (reading.detail.isNotEmpty()) {
-                    Text(
-                        reading.detail,
-                        modifier = Modifier.padding(horizontal = 12.dp),
-                        color = Color.LightGray,
-                        fontSize = 14.sp
-                    )
-                }
+        val errors = LiveField.values().mapNotNull { field ->
+            val detail = model.readings[field]?.detail.orEmpty()
+            if (detail.startsWith("ECU rejected") || detail.startsWith("No valid reply"))
+                field.label to detail else null
+        }
+        if (errors.isNotEmpty()) {
+            Text("Diagnostic Errors", color = Color.White, fontSize = 18.sp)
+            for ((label, detail) in errors) {
+                Text("$label: $detail", color = Color.LightGray, fontSize = 14.sp)
             }
         }
     }

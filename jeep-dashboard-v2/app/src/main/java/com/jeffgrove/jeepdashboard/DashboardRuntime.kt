@@ -37,12 +37,28 @@ class DashboardRuntime private constructor(private val app: Application) {
     val vehicle = BluetoothDashboardModel(app)
     val sensors = DeviceSensorModel(app)
     private val metrics = TripMetrics()
+    private val fuelMetrics = FuelTripMetrics()
     private val gpsMotion = GpsMotionFilter()
     private val handler = Handler(Looper.getMainLooper())
     private val prefs = app.getSharedPreferences("trip_checkpoint", 0)
     private val settingsPrefs = app.getSharedPreferences("dashboard_settings", 0)
     var inclineConfig by mutableStateOf(loadInclineConfig())
         private set
+    var fuelTankCapacityGal by mutableStateOf(settingsPrefs.getString("fuel_tank_capacity_gal", null)
+        ?.toDoubleOrNull()?.takeIf { it.isFinite() && it > 0.0 })
+        private set
+
+    fun saveFuelTankCapacity(value: String): Boolean {
+        val input = value.trim()
+        val capacity = input.toDoubleOrNull()
+        if (input.isNotEmpty() && (capacity == null || !capacity.isFinite() || capacity <= 0.0)) return false
+        val editor = settingsPrefs.edit()
+        if (capacity == null) editor.remove("fuel_tank_capacity_gal")
+        else editor.putString("fuel_tank_capacity_gal", capacity.toString())
+        editor.apply()
+        fuelTankCapacityGal = capacity
+        return true
+    }
     // Only completed (or interrupted/closed) recordings can be shared.
     var activeLogFile by mutableStateOf<File?>(null)
         private set
@@ -56,6 +72,10 @@ class DashboardRuntime private constructor(private val app: Application) {
         private set
     private var tripStartedElapsedMs = Long.MAX_VALUE
     var gaugeExtrema by mutableStateOf(loadGaugeExtrema())
+        private set
+    var calculatedExtrema by mutableStateOf(loadCalculatedExtrema())
+        private set
+    var fuelTrip by mutableStateOf(loadFuelTrip())
         private set
 
     init {
@@ -113,6 +133,17 @@ class DashboardRuntime private constructor(private val app: Application) {
         val old = gaugeExtrema[field]
         val next = accumulateGaugeExtrema(field, old, reading.numeric, rpm)
         if (next != null && next != old) gaugeExtrema = gaugeExtrema + (field to next)
+        if (isEngineRunningRpm(rpm) && field in listOf(LiveField.ACTUAL_TORQUE, LiveField.REFERENCE_TORQUE, LiveField.RPM)) {
+            fun live(f: LiveField) = vehicle.readings[f].freshNumber(reading.measuredAtMs, f.freshnessMs)
+            val torque = calculatedEngineTorque(live(LiveField.ACTUAL_TORQUE), live(LiveField.REFERENCE_TORQUE))
+            val values = mapOf(CalculatedPerformance.TORQUE to torque,
+                CalculatedPerformance.HORSEPOWER to calculatedHorsepower(torque, rpm))
+            for ((metric, value) in values) {
+                val previous = calculatedExtrema[metric]
+                val range = extendGaugeExtrema(previous, value)
+                if (range != null && range != previous) calculatedExtrema = calculatedExtrema + (metric to range)
+            }
+        }
     }
     var startingTrip by mutableStateOf(false)
         private set
@@ -165,7 +196,7 @@ class DashboardRuntime private constructor(private val app: Application) {
     fun startTrip() {
         if (trip.running || startingTrip) return
         if (serviceTypes() == 0) {
-            tripNotice = "Enable Precise Location or Bluetooth Access in Vehicle Data or Sensors Before Starting a Trip."
+            tripNotice = "Enable Precise Location or Bluetooth Access in OBD Connection or Sensors Before Starting a Trip."
             return
         }
         startingTrip = true
@@ -190,6 +221,9 @@ class DashboardRuntime private constructor(private val app: Application) {
         metrics.start(now, wall)
         tripStartedElapsedMs = now
         gaugeExtrema = emptyMap()
+        calculatedExtrema = emptyMap()
+        fuelMetrics.reset()
+        fuelTrip = fuelMetrics.snapshot()
         gpsMotion.reset()
         lastCheckpointMs = 0
         trip = metrics.snapshot(now)
@@ -251,6 +285,11 @@ class DashboardRuntime private constructor(private val app: Application) {
             fix?.elapsedNanos?.div(1_000_000L), outsideTempF = outsideTemp)
         metrics.accept(sample)
         trip = metrics.snapshot(now)
+        val fuelRate = if (sample.connected) vehicle.readings[LiveField.FUEL_RATE]
+            .freshNumber(now, LiveField.FUEL_RATE.freshnessMs) else null
+        fuelMetrics.accept(now, fuelRate, sample.state(), trip.distanceM?.div(1609.344),
+            sample.speedMps != null)
+        fuelTrip = fuelMetrics.snapshot()
         if (write) appendLog(wall, fix, rawFix, sample, speed, gnssSpeed)
         if (now - lastCheckpointMs >= 5000L || lastCheckpointMs == 0L) {
             saveCheckpoint(wall)
@@ -278,19 +317,51 @@ class DashboardRuntime private constructor(private val app: Application) {
                           obdSpeed: Double?, gpsSpeed: Double?) {
         val log = writer ?: return
         try {
-            fun live(field: LiveField) = vehicle.readings[field].freshNumber(s.elapsedMs, field.intervalMs + 5000L)
-            val row = listOf(
-                Instant.ofEpochMilli(wall).toString(), fix?.utcMs?.let { Instant.ofEpochMilli(it).toString() },
-                trip.elapsedMs / 1000.0, obdSpeed?.times(2.236936292), fix?.speedMps?.times(2.236936292),
-                s.speedMps?.times(2.236936292), if (obdSpeed != null) "OBD" else if (gpsSpeed != null) "GPS" else "",
-                s.gear?.let(::gearLabel), s.rpm, fix?.latitude, fix?.longitude, fix?.altitudeM?.times(3.280839895),
-                live(LiveField.COOLANT), live(LiveField.TRANSMISSION), live(LiveField.OIL), live(LiveField.VOLTAGE),
-                if (s.connected) 1 else 0, s.state().name, trip.distanceM?.div(1609.344),
-                trip.ascentM?.times(3.280839895), trip.descentM?.times(3.280839895),
-                rawFix?.horizontalAccuracyM, rawFix?.verticalAccuracyM, rawFix?.speedAccuracyMps,
-                rawFix?.let { (s.elapsedMs - it.elapsedNanos / 1_000_000L).takeIf { age -> age >= 0L } },
-                s.outsideTempF, live(LiveField.THROTTLE), live(LiveField.RELATIVE_THROTTLE)
-            ) + logOnlyFields.map { field -> if (s.connected) live(field) else null }
+            fun live(field: LiveField) = if (s.connected)
+                vehicle.readings[field].freshNumber(s.elapsedMs, field.freshnessMs) else null
+            val torque = calculatedEngineTorque(live(LiveField.ACTUAL_TORQUE), live(LiveField.REFERENCE_TORQUE))
+            val fuelRate = live(LiveField.FUEL_RATE)
+            val row = mapOf(
+                "android_utc" to Instant.ofEpochMilli(wall).toString(),
+                "gps_utc" to fix?.utcMs?.let { Instant.ofEpochMilli(it).toString() },
+                "elapsed_s" to trip.elapsedMs / 1000.0,
+                "distance_mi" to trip.distanceM?.div(1609.344),
+                "elevation_gain_ft" to trip.ascentM?.times(3.280839895),
+                "elevation_loss_ft" to trip.descentM?.times(3.280839895),
+                "obd_speed_mph" to obdSpeed?.times(2.236936292),
+                "gps_speed_mph" to fix?.speedMps?.times(2.236936292),
+                "gear" to s.gear?.let(::gearLabel),
+                "engine_rpm" to s.rpm,
+                "motion_state" to s.state().name,
+                "latitude" to fix?.latitude,
+                "longitude" to fix?.longitude,
+                "altitude_ft" to fix?.altitudeM?.times(3.280839895),
+                "pitch_deg" to s.pitchDeg,
+                "roll_deg" to s.rollDeg,
+                "coolant_temp_f" to live(LiveField.COOLANT),
+                "transmission_temp_f" to live(LiveField.TRANSMISSION),
+                "oil_pressure_psi" to live(LiveField.OIL),
+                "battery_voltage_v" to live(LiveField.VOLTAGE),
+                "outside_air_temp_f" to s.outsideTempF,
+                "fuel_used_gal" to fuelTrip.usedGal,
+                "avg_fuel_economy_mpg" to fuelTrip.avgMpg,
+                "obd_connected" to if (s.connected) 1 else 0,
+                "fuel_remaining_gal" to estimatedFuelRemaining(fuelTankCapacityGal, live(LiveField.FUEL_LEVEL)),
+                "instant_fuel_economy_mpg" to instantFuelEconomy(obdSpeed?.times(2.236936292), fuelRate),
+                "idle_fuel_used_gal" to fuelTrip.idleGal,
+                "engine_load_pct" to live(LiveField.LOAD),
+                "absolute_throttle_pct" to live(LiveField.THROTTLE),
+                "relative_throttle_pct" to live(LiveField.RELATIVE_THROTTLE),
+                "calculated_engine_torque_lb_ft" to torque,
+                "calculated_horsepower_hp" to calculatedHorsepower(torque, s.rpm),
+                "intake_air_temp_f" to live(LiveField.INTAKE),
+                "trip_speed_mph" to s.speedMps?.times(2.236936292),
+                "speed_source" to if (obdSpeed != null) "OBD" else if (gpsSpeed != null) "GPS" else "",
+                "gps_horizontal_accuracy_m" to rawFix?.horizontalAccuracyM,
+                "gps_vertical_accuracy_m" to rawFix?.verticalAccuracyM,
+                "gps_speed_accuracy_mps" to rawFix?.speedAccuracyMps,
+                "gps_fix_age_ms" to rawFix?.let { (s.elapsedMs - it.elapsedNanos / 1_000_000L).takeIf { age -> age >= 0L } }
+            ) + logOnlyFields.associate { field -> requireNotNull(field.logOnlyColumn) to live(field) }
             val line = TripLogSchema.line(row)
             log.write(line)
             log.flush()
@@ -328,6 +399,21 @@ class DashboardRuntime private constructor(private val app: Application) {
             put("min_outside_temp_f", s.minOutsideTempF)
             put("max_outside_temp_f", s.maxOutsideTempF)
             put("avg_outside_temp_f", s.avgOutsideTempF)
+            put("fuel_trip", JSONObject().apply {
+                put("used_gal", fuelTrip.usedGal)
+                put("idle_gal", fuelTrip.idleGal)
+                put("matched_distance_mi", fuelTrip.matchedDistanceMi)
+                put("matched_fuel_gal", fuelTrip.matchedFuelGal)
+                put("has_gaps", fuelTrip.hasGaps)
+            })
+            put("calculated_extrema", JSONObject().apply {
+                for ((metric, range) in calculatedExtrema) {
+                    put(metric.name, JSONObject().apply {
+                        put("min", range.minimum)
+                        put("max", range.maximum)
+                    })
+                }
+            })
             put("gauge_extrema", JSONObject().apply {
                 for ((field, range) in gaugeExtrema) {
                     put(field.name, JSONObject().apply {
@@ -346,6 +432,27 @@ class DashboardRuntime private constructor(private val app: Application) {
         if (!json.optBoolean("started")) return@runCatching emptyMap<LiveField, GaugeExtrema>()
         val ranges = json.optJSONObject("gauge_extrema") ?: return@runCatching emptyMap<LiveField, GaugeExtrema>()
         gaugeDetailFields.filter { it != LiveField.GEAR }.mapNotNull { field ->
+            val entry = ranges.optJSONObject(field.name) ?: return@mapNotNull null
+            val min = entry.optDouble("min")
+            val max = entry.optDouble("max")
+            if (min.isFinite() && max.isFinite() && min <= max) field to GaugeExtrema(min, max) else null
+        }.toMap()
+    }.getOrDefault(emptyMap())
+
+    private fun loadFuelTrip(): FuelTripSnapshot = runCatching {
+        val root = JSONObject(prefs.getString("snapshot", "{}") ?: "{}")
+        if (!root.optBoolean("started")) return@runCatching FuelTripSnapshot()
+        val json = root.optJSONObject("fuel_trip") ?: return@runCatching FuelTripSnapshot()
+        fun number(key: String) = json.optDouble(key).takeIf { it.isFinite() && it >= 0.0 }
+        FuelTripSnapshot(number("used_gal"), number("idle_gal"), number("matched_distance_mi") ?: 0.0,
+            number("matched_fuel_gal") ?: 0.0, json.optBoolean("has_gaps"))
+    }.getOrDefault(FuelTripSnapshot())
+
+    private fun loadCalculatedExtrema(): Map<CalculatedPerformance, GaugeExtrema> = runCatching {
+        val root = JSONObject(prefs.getString("snapshot", "{}") ?: "{}")
+        if (!root.optBoolean("started")) return@runCatching emptyMap<CalculatedPerformance, GaugeExtrema>()
+        val ranges = root.optJSONObject("calculated_extrema") ?: return@runCatching emptyMap<CalculatedPerformance, GaugeExtrema>()
+        CalculatedPerformance.values().mapNotNull { field ->
             val entry = ranges.optJSONObject(field.name) ?: return@mapNotNull null
             val min = entry.optDouble("min")
             val max = entry.optDouble("max")

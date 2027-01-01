@@ -128,12 +128,16 @@ class ObdProtocolTest {
         assertEquals("", LiveField.GEAR.unit)
     }
     @Test
-    fun experimentalPidsUseStandardUnitsAndThirtySecondIntervals() {
+    fun experimentalPidsUseStandardUnitsAndAgreedPollingIntervals() {
         assertEquals(0x45, LiveField.RELATIVE_THROTTLE.pid)
         assertEquals(1000L, LiveField.RELATIVE_THROTTLE.intervalMs)
         assertFalse(LiveField.RELATIVE_THROTTLE.logOnly)
         assertEquals(18, logOnlyFields.size)
-        assertTrue(logOnlyFields.all { it.logOnly && it.intervalMs == 30_000L && it.pid != null })
+        val fast = setOf(LiveField.FUEL_RATE, LiveField.ACTUAL_TORQUE, LiveField.ENGINE_RUNTIME)
+        assertEquals(fast, logOnlyFields.filter { it.intervalMs == 1000L }.toSet())
+        assertTrue(logOnlyFields.all { it.logOnly && it.pid != null })
+        assertTrue(logOnlyFields.filter { it !in fast }.all { it.intervalMs == 30_000L && it.backgroundPoll })
+        assertTrue(fast.all { !it.backgroundPoll && it.freshnessMs == 2500L })
         assertEquals(logOnlyFields.size, logOnlyFields.map { it.pid }.distinct().size)
         assertEquals(logOnlyFields.size, logOnlyFields.map { it.logOnlyColumn }.distinct().size)
         assertEquals(212.0, LiveField.OIL_TEMP.numeric(140), 1e-9)

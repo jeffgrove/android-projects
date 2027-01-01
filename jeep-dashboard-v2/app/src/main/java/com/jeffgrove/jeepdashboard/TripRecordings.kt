@@ -12,6 +12,9 @@ import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CheckboxDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.material3.RadioButton
+import androidx.compose.material3.RadioButtonDefaults
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -51,6 +54,7 @@ fun TripRecordingsSection(activity: ComponentActivity, runtime: DashboardRuntime
     var message by remember { mutableStateOf("") }
     var loading by remember { mutableStateOf(true) }
     var sharing by remember { mutableStateOf(false) }
+    var exportFormat by rememberSaveable { mutableStateOf(TelemetryFormat.SIMPLE.name) }
     val scope = rememberCoroutineScope()
 
     LaunchedEffect(runtime.trip.running, runtime.startingTrip, runtime.activeLogFile) {
@@ -79,6 +83,16 @@ fun TripRecordingsSection(activity: ComponentActivity, runtime: DashboardRuntime
             Text(if (runtime.trip.running) "Recordings Available After Trip Ends." else "No Saved Recordings.",
                 color = secondary, fontSize = 14.sp)
         } else {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text("Export Format", color = primary, fontSize = 14.sp, modifier = Modifier.weight(1f))
+                for (format in TelemetryFormat.values()) {
+                    RadioButton(selected = exportFormat == format.name,
+                        onClick = { exportFormat = format.name }, enabled = !sharing,
+                        colors = RadioButtonDefaults.colors(selectedColor = accent, unselectedColor = secondary))
+                    Text(format.label, color = primary, fontSize = 14.sp,
+                        modifier = Modifier.clickable(enabled = !sharing) { exportFormat = format.name })
+                }
+            }
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically) {
                 val allSelected = selected.size == recordings.size
@@ -91,6 +105,7 @@ fun TripRecordingsSection(activity: ComponentActivity, runtime: DashboardRuntime
                 }
                 Button(onClick = {
                     val requested = selected
+                    val format = TelemetryFormat.valueOf(exportFormat)
                     sharing = true
                     message = ""
                     scope.launch {
@@ -100,7 +115,7 @@ fun TripRecordingsSection(activity: ComponentActivity, runtime: DashboardRuntime
                                 check(requested.all { it.canonicalPath in available }) {
                                     "One Or More Recordings Are No Longer Available"
                                 }
-                                TripLogFiles.prepareShare(File(activity.cacheDir, "trip-exports"), requested)
+                                TripLogFiles.prepareShare(File(activity.cacheDir, "trip-exports"), requested, format)
                             }
                             shareRecording(activity, shareFile)
                         } catch (e: CancellationException) {

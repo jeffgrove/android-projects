@@ -20,6 +20,9 @@ import androidx.compose.ui.unit.sp
 @Composable
 fun DashboardSettings(runtime: DashboardRuntime) {
     val config = runtime.inclineConfig
+    var fuelCapacity by rememberSaveable { mutableStateOf(runtime.fuelTankCapacityGal?.toString().orEmpty()) }
+    var fuelMessage by rememberSaveable { mutableStateOf("") }
+    var fuelSaved by rememberSaveable { mutableStateOf(false) }
     var downWarning by rememberSaveable { mutableStateOf(config.pitchDownWarning.toString()) }
     var downCritical by rememberSaveable { mutableStateOf(config.pitchDownCritical.toString()) }
     var upWarning by rememberSaveable { mutableStateOf(config.pitchUpWarning.toString()) }
@@ -32,7 +35,6 @@ fun DashboardSettings(runtime: DashboardRuntime) {
     val secondary = Color(0xFFA4B2BF)
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 12.dp, vertical = 8.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        Text("Settings", color = primary, fontSize = 21.sp, fontWeight = FontWeight.Bold)
         Text("Inclination Warnings", color = primary, fontSize = 18.sp, fontWeight = FontWeight.Bold)
         Text("User-defined thresholds, not rollover limits. Enter positive magnitudes for both directions.",
             color = secondary, fontSize = 13.sp)
@@ -57,8 +59,22 @@ fun DashboardSettings(runtime: DashboardRuntime) {
         }) { Text("Save Thresholds") }
         if (message.isNotEmpty()) Text(message, color = if (saved) Color(0xFF54C985) else Color(0xFFE7BE44),
             fontSize = 14.sp)
-
-
+        Text("Fuel", color = primary, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+        OutlinedTextField(value = fuelCapacity, onValueChange = { fuelCapacity = it; fuelMessage = "" },
+            modifier = Modifier.fillMaxWidth(), singleLine = true,
+            label = { Text(parameterTitle("Fuel Tank Capacity", "gal")) },
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+            colors = OutlinedTextFieldDefaults.colors(
+                focusedTextColor = primary, unfocusedTextColor = primary,
+                focusedLabelColor = Color(0xFF7DD4E2), unfocusedLabelColor = secondary,
+                focusedBorderColor = Color(0xFF7DD4E2), unfocusedBorderColor = Color(0xFF34414D),
+                cursorColor = Color(0xFF7DD4E2)))
+        Button(onClick = {
+            fuelSaved = runtime.saveFuelTankCapacity(fuelCapacity)
+            fuelMessage = if (!fuelSaved) "Enter A Positive Capacity Or Leave Blank." else "Saved"
+        }) { Text("Save Fuel Capacity") }
+        if (fuelMessage.isNotEmpty()) Text(fuelMessage,
+            color = if (fuelSaved) Color(0xFF54C985) else Color(0xFFE7BE44), fontSize = 14.sp)
     }
 }
 
