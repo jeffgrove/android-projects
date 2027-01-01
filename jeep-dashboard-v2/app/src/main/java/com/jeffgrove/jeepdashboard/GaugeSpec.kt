@@ -29,14 +29,13 @@ enum class GaugeSpec(
 
     // Provisional display bands, not manufacturer-certified warning thresholds.
     fun bands(@Suppress("UNUSED_PARAMETER") rpm: Double?): List<GaugeBand> {
-        val neutral = GaugeZone.NEUTRAL
         val normal = GaugeZone.NORMAL
         val caution = GaugeZone.CAUTION
         val critical = GaugeZone.CRITICAL
         return when (this) {
-            COOLANT -> listOf(band(100.0, 190.0, neutral), band(190.0, 235.0, normal),
+            COOLANT -> listOf(band(100.0, 235.0, normal),
                 band(235.0, 248.0, caution), band(248.0, 260.0, critical))
-            TRANSMISSION -> listOf(band(80.0, 160.0, neutral), band(160.0, 215.0, normal),
+            TRANSMISSION -> listOf(band(80.0, 215.0, normal),
                 band(215.0, 240.0, caution), band(240.0, 260.0, critical))
             OIL -> listOf(band(0.0, 10.0, critical), band(10.0, 15.0, caution),
                 band(15.0, 90.0, normal), band(90.0, 100.0, caution), band(100.0, 120.0, critical))

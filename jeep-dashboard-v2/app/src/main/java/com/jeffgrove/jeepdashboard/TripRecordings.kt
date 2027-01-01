@@ -39,7 +39,7 @@ private fun shareRecording(activity: ComponentActivity, file: File) {
     activity.startActivity(Intent.createChooser(send, "Share Trip Recordings"))
 }
 
-/** List completed logs on the existing Trip page, including pre-v2.15 files.
+/** List completed logs on the Logs page, including pre-v2.15 files.
  * Selection never changes or removes the original recordings. */
 @Composable
 fun TripRecordingsSection(activity: ComponentActivity, runtime: DashboardRuntime) {

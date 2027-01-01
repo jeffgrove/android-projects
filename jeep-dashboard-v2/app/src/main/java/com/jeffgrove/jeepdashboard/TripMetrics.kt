@@ -24,6 +24,22 @@ enum class MotionState(val label: String) {
     val stopped: Boolean get() = this != MOVING && this != UNKNOWN
 }
 
+/** Actual transmission gear while moving, not the selected PRND position. */
+enum class MovingGear(val label: String) {
+    FIRST("1"), SECOND("2"), THIRD("3"), FOURTH("4"),
+    FIFTH("5"), SIXTH("6"), SEVENTH("7"), EIGHTH("8"),
+    REVERSE("R"), NEUTRAL("N"), UNKNOWN("Unknown");
+
+    companion object {
+        fun fromCode(code: Int?): MovingGear = when (code) {
+            1, 2, 3, 4, 5, 6, 7, 8 -> values()[requireNotNull(code) - 1]
+            11 -> REVERSE
+            0 -> NEUTRAL
+            else -> UNKNOWN
+        }
+    }
+}
+
 data class TripSample(
     val elapsedMs: Long,
     val speedMps: Double?,
@@ -35,7 +51,8 @@ data class TripSample(
     val fixElapsedMs: Long? = null,
     // Set only for a valid calibrated vehicle-mounted IMU, never tablet attitude.
     val pitchDeg: Double? = null,
-    val rollDeg: Double? = null
+    val rollDeg: Double? = null,
+    val outsideTempF: Double? = null
 ) {
     fun state(): MotionState = when {
         speedMps == null || !speedMps.isFinite() || speedMps < 0 -> MotionState.UNKNOWN
@@ -70,13 +87,39 @@ data class TripSnapshot(
     val minPitchDeg: Double? = null,
     val maxPitchDeg: Double? = null,
     val minRollDeg: Double? = null,
-    val maxRollDeg: Double? = null
+    val maxRollDeg: Double? = null,
+    val movingGearMs: Map<MovingGear, Long> = emptyMap(),
+    val minOutsideTempF: Double? = null,
+    val maxOutsideTempF: Double? = null,
+    val avgOutsideTempF: Double? = null
 ) {
     fun duration(state: MotionState): Long = durations[state] ?: 0
     val elapsedSeconds get() = elapsedMs / 1000
     val movingMs get() = duration(MotionState.MOVING)
     val stopMs get() = MotionState.values().filter { it.stopped }.sumOf { duration(it) }
     val idleMs get() = MotionState.values().filter { it.idle }.sumOf { duration(it) }
+    // In the summary, unknown motion is grouped with stops. Raw state durations
+    // and the existing known-stop calculation remain available.
+    val stopUnknownMs get() = duration(MotionState.ENGINE_OFF) +
+        duration(MotionState.STOP_UNKNOWN_ENGINE) + duration(MotionState.UNKNOWN)
+    val totalStopMs get() = stopMs + duration(MotionState.UNKNOWN)
+
+    // On screen, distribute whole seconds without losing fractional seconds
+    // from each individual gear. Historical checkpoints without gear data
+    // attribute their moving time to Unknown.
+    fun displayedGearMs(): Map<MovingGear, Long> {
+        val gears = MovingGear.values()
+        val raw = gears.associateWith { (movingGearMs[it] ?: 0L).coerceAtLeast(0L) }.toMutableMap()
+        val known = raw.values.sum()
+        raw[MovingGear.UNKNOWN] = raw.getValue(MovingGear.UNKNOWN) + (movingMs - known).coerceAtLeast(0L)
+        val seconds = raw.mapValues { it.value / 1000L }.toMutableMap()
+        val extra = (movingMs / 1000L - seconds.values.sum()).coerceIn(0L, gears.size.toLong()).toInt()
+        gears.sortedByDescending { raw.getValue(it) % 1000L }.take(extra).forEach {
+            seconds[it] = seconds.getValue(it) + 1L
+        }
+        return seconds.mapValues { it.value * 1000L }
+    }
+
     val avgMovingMph: Double? get() = distanceM?.takeIf { movingMs > 0 }?.let { it / (movingMs / 1000.0) * 2.236936292 }
 }
 
@@ -142,6 +185,11 @@ class TripMetrics {
     private var accountedUntil = 0L
     private val durations = mutableMapOf<MotionState, Long>()
     private var disconnect = 0L
+    private val movingGearMs = mutableMapOf<MovingGear, Long>()
+    private var minOutsideTemp: Double? = null
+    private var maxOutsideTemp: Double? = null
+    private var outsideTempIntegral = 0.0
+    private var outsideTempDuration = 0L
     private var distance: Double? = null
     private var ascent: Double? = null
     private var descent: Double? = null
@@ -171,6 +219,11 @@ class TripMetrics {
         accountedUntil = 0L
         durations.clear()
         disconnect = 0L
+        movingGearMs.clear()
+        minOutsideTemp = null
+        maxOutsideTemp = null
+        outsideTempIntegral = 0.0
+        outsideTempDuration = 0L
         distance = null
         ascent = null
         descent = null
@@ -210,7 +263,16 @@ class TripMetrics {
                     else oldState
                 add(state, dt)
                 if (!previous.connected) disconnect += dt
+                // Weight outside temperature by time, not by number of polls.
+                // Never integrate across a missing sample, disconnected period or long gap.
+                val oldTemp = validOutsideTemp(previous)
+                if (oldTemp != null && validOutsideTemp(sample) != null) {
+                    outsideTempIntegral += oldTemp * dt
+                    outsideTempDuration += dt
+                }
                 if (state == MotionState.MOVING) {
+                    val gear = MovingGear.fromCode(previous.gear.takeIf { previous.connected })
+                    movingGearMs[gear] = (movingGearMs[gear] ?: 0L) + dt
                     val oldSpeed = previous.speedMps ?: 0.0
                     val speed = if (newState == MotionState.MOVING) (oldSpeed + requireNotNull(sample.speedMps)) / 2 else oldSpeed
                     distance = (distance ?: 0.0) + speed * dt / 1000.0
@@ -219,6 +281,10 @@ class TripMetrics {
         }
         if (sample.state() != MotionState.UNKNOWN && distance == null) distance = 0.0
         acceptAltitude(sample)
+        validOutsideTemp(sample)?.let { temp ->
+            minOutsideTemp = minOutsideTemp?.let { minOf(it, temp) } ?: temp
+            maxOutsideTemp = maxOutsideTemp?.let { maxOf(it, temp) } ?: temp
+        }
         sample.pitchDeg?.takeIf { it.isFinite() }?.let { angle ->
             minPitch = minPitch?.let { minOf(it, angle) } ?: angle
             maxPitch = maxPitch?.let { maxOf(it, angle) } ?: angle
@@ -230,6 +296,9 @@ class TripMetrics {
         last = sample
         accountedUntil = sample.elapsedMs
     }
+
+    private fun validOutsideTemp(sample: TripSample): Double? =
+        sample.outsideTempF?.takeIf { sample.connected && it.isFinite() }
 
     private fun acceptAltitude(sample: TripSample) {
         val fix = sample.fixElapsedMs
@@ -284,6 +353,8 @@ class TripMetrics {
         val unaccounted = end - accountedUntil
         if (unaccounted > 0) copy[MotionState.UNKNOWN] = (copy[MotionState.UNKNOWN] ?: 0) + unaccounted
         return TripSnapshot(true, !ended, false, end - start, distance, ascent, descent, minimum, maximum,
-            copy, disconnect, startUtc, endUtc, minPitch, maxPitch, minRoll, maxRoll)
+            copy, disconnect, startUtc, endUtc, minPitch, maxPitch, minRoll, maxRoll,
+            movingGearMs.toMap(), minOutsideTemp, maxOutsideTemp,
+            if (outsideTempDuration > 0L) outsideTempIntegral / outsideTempDuration else null)
     }
 }

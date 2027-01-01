@@ -49,4 +49,13 @@ class GaugeExtremaTest {
         assertNull(accumulateGaugeExtrema(LiveField.OUTSIDE, null, null, 800.0))
         assertNull(accumulateGaugeExtrema(LiveField.GEAR, null, 1.0, 800.0))
     }
+    @Test
+    fun transmissionExtremaStillExcludeWarmupDespiteGreenDisplayBand() {
+        assertNull(accumulateGaugeExtrema(LiveField.TRANSMISSION, null, 159.9, 800.0))
+        val range = accumulateGaugeExtrema(LiveField.TRANSMISSION, null, 160.0, 800.0)
+        assertEquals(GaugeExtrema(160.0, 160.0), range)
+        assertEquals(GaugeExtrema(150.0, 160.0),
+            accumulateGaugeExtrema(LiveField.TRANSMISSION, range, 150.0, 800.0))
+    }
+
 }

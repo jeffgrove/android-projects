@@ -171,4 +171,91 @@ class TripMetricsTest {
         assertNull(trip.snapshot(4000L).maxRollDeg)
     }
 
+    @Test
+    fun unknownMotionAndEngineOffAreGroupedOnlyForDisplay() {
+        val result = TripSnapshot(started = true, elapsedMs = 15000,
+            durations = mapOf(
+                MotionState.MOVING to 6000L, MotionState.IDLE_PARK to 2000L,
+                MotionState.ESS to 1000L, MotionState.ENGINE_OFF to 2000L,
+                MotionState.STOP_UNKNOWN_ENGINE to 1000L, MotionState.UNKNOWN to 3000L
+            ))
+        assertEquals(6000L, result.stopUnknownMs)
+        assertEquals(9000L, result.totalStopMs)
+        assertEquals(6000L, result.stopMs)
+        assertEquals(2000L, result.idleMs)
+        assertEquals(result.elapsedMs, result.movingMs + result.totalStopMs)
+        assertEquals(result.totalStopMs, result.idleMs + result.stopUnknownMs + result.duration(MotionState.ESS))
+        assertEquals(3000L, result.duration(MotionState.UNKNOWN))
+    }
+
+    @Test
+    fun movingGearIntervalsUseActualGearAndKeepUnknownTime() {
+        val trip = TripMetrics()
+        trip.start(0, 0)
+        val codes = listOf(1, 2, 3, 4, 5, 6, 7, 8, 11, 0, 13, null)
+        codes.forEachIndexed { i, gear -> trip.accept(sample(i.toLong(), gear = gear)) }
+        trip.accept(sample(12, gear = 1, connected = false))
+        trip.accept(sample(13, 0.0, gear = 13))
+        trip.accept(sample(14, 0.0, gear = 13))
+        trip.accept(sample(15, null))
+        trip.end(15000, 15000)
+        val result = trip.snapshot(15000)
+        for (gear in MovingGear.values().filter { it != MovingGear.UNKNOWN })
+            assertEquals(1000L, result.movingGearMs.getValue(gear))
+        assertEquals(3000L, result.movingGearMs.getValue(MovingGear.UNKNOWN))
+        assertEquals(13000L, result.movingMs)
+        assertEquals(result.movingMs, result.movingGearMs.values.sum())
+        assertEquals(1000L, result.idleMs)
+        assertEquals(1000L, result.stopUnknownMs)
+        trip.start(16000, 16000)
+        assertTrue(trip.snapshot(16000).movingGearMs.isEmpty())
+    }
+
+    @Test
+    fun displayedGearSecondsAddUpToDisplayedMovingTime() {
+        val result = TripSnapshot(started = true,
+            durations = mapOf(MotionState.MOVING to 2900L),
+            movingGearMs = mapOf(MovingGear.FIRST to 1600L, MovingGear.SECOND to 1300L))
+        val seconds = result.displayedGearMs()
+        assertEquals(1000L, seconds.getValue(MovingGear.FIRST))
+        assertEquals(1000L, seconds.getValue(MovingGear.SECOND))
+        assertEquals(2000L, seconds.values.sum())
+        val old = result.copy(movingGearMs = emptyMap()).displayedGearMs()
+        assertEquals(2000L, old.getValue(MovingGear.UNKNOWN))
+        assertEquals(2000L, old.values.sum())
+        // The largest fractional remainders receive any whole seconds needed
+        // to match the displayed total.
+        val fractional = result.copy(durations = mapOf(MotionState.MOVING to 1800L),
+            movingGearMs = mapOf(MovingGear.FIRST to 900L, MovingGear.SECOND to 800L,
+                MovingGear.THIRD to 100L)).displayedGearMs()
+        assertEquals(1000L, fractional.getValue(MovingGear.FIRST))
+        assertEquals(1000L, fractional.values.sum())
+    }
+
+    @Test
+    fun outsideTemperatureIsTimeWeightedExcludingMissingAndDisconnectedSamples() {
+        val trip = TripMetrics()
+        trip.start(0L, 0L)
+        fun accept(ms: Long, temp: Double?, connected: Boolean = true, speed: Double = 2.0) {
+            trip.accept(TripSample(ms, speed, 800.0, 1, connected, outsideTempF = temp))
+        }
+        accept(0, 40.0)
+        accept(500, 50.0)
+        accept(2500, 60.0, speed = 0.0)
+        accept(3500, null)
+        accept(4500, 99.0, connected = false)
+        accept(5500, 42.0)
+        accept(6500, 44.0)
+        accept(10000, 45.0) // long gap must not count
+        accept(11000, Double.NaN)
+        val result = trip.snapshot(11000)
+        assertEquals(40.0, result.minOutsideTempF!!, 1e-9)
+        assertEquals(60.0, result.maxOutsideTempF!!, 1e-9)
+        assertEquals((40.0 * 500 + 50.0 * 2000 + 42.0 * 1000) / 3500,
+            result.avgOutsideTempF!!, 1e-9)
+        trip.start(12000, 12000)
+        assertNull(trip.snapshot(12000).minOutsideTempF)
+        assertNull(trip.snapshot(12000).avgOutsideTempF)
+    }
+
 }

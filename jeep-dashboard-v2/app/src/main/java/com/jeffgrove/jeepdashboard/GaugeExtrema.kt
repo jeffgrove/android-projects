@@ -9,7 +9,8 @@ val gaugeDetailFields = listOf(
 data class GaugeExtrema(val minimum: Double, val maximum: Double)
 
 /**
- * Start each gauge independently at its first green reading.
+ * Start each gauge independently at its first normal operating reading.
+ * Temperature warm-up exclusions are independent of the display color bands.
  * Thereafter include all valid excursions, including warnings. For oil and
  * voltage, and fields without a normal band, only include engine-running data.
  * Gear is categorical, not a numeric gauge.
@@ -25,6 +26,8 @@ fun accumulateGaugeExtrema(
     if ((!engineRunning) && (spec == null || field == LiveField.OIL || field == LiveField.VOLTAGE))
         return previous
     if (previous == null) {
+        if (field == LiveField.COOLANT && value < 190.0) return null
+        if (field == LiveField.TRANSMISSION && value < 160.0) return null
         if (spec != null && spec.zone(value, rpm) != GaugeZone.NORMAL) return null
         return GaugeExtrema(value, value)
     }

@@ -15,6 +15,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -49,7 +51,8 @@ private val accent = Color(0xFF7DD4E2)
 private val available = Color(0xFF54C985)
 private val gaugeBandThickness = 18.dp
 private val tileShape = RoundedCornerShape(10.dp)
-private val pages = listOf("Dashboard", "Trip", "Gauges", "Vehicle Data", "Sensors", "FaultCodes", "Settings")
+private val pages = listOf("Dashboard", "Trip", "Gauges", "FaultCodes", "Logs")
+private val menuPages = listOf("Vehicle Data", "Sensors", "Settings")
 
 private fun Modifier.instrumentTile(): Modifier =
     background(surface, tileShape).border(1.dp, border, tileShape)
@@ -73,6 +76,7 @@ fun DashboardShell(
     requestLocation: () -> Unit
 ) {
     var page by rememberSaveable { mutableStateOf("Dashboard") }
+    var menuExpanded by remember { mutableStateOf(false) }
     var now by remember { mutableLongStateOf(SystemClock.elapsedRealtime()) }
     var localTime by remember { mutableStateOf(DateFormat.getTimeFormat(activity).format(Date())) }
     LaunchedEffect(activity) {
@@ -82,7 +86,7 @@ fun DashboardShell(
             delay(500)
         }
     }
-    val openConnection = { page = "Vehicle Data" }
+    val openConnection = { menuExpanded = false; page = "Vehicle Data" }
     // Accept the legacy page name if Android restores a saved activity state.
     LaunchedEffect(page) {
         page = when (page) {
@@ -102,7 +106,20 @@ fun DashboardShell(
             }
             ConnectionIndicator(vehicle, now, openConnection)
             Text(clockAndOutsideTemp(localTime, vehicle.number(LiveField.OUTSIDE, now)),
-                Modifier.weight(1f), color = primaryText, fontSize = 17.sp, textAlign = TextAlign.End)
+                Modifier.weight(1f).padding(start = 4.dp), color = primaryText, fontSize = 17.sp,
+                textAlign = TextAlign.Start)
+            Box {
+                SettingsGearButton { menuExpanded = true }
+                DropdownMenu(expanded = menuExpanded, onDismissRequest = { menuExpanded = false },
+                    modifier = Modifier.background(surface)) {
+                    menuPages.forEach { name ->
+                        DropdownMenuItem(
+                            text = { Text(name, color = if (page == name) accent else primaryText) },
+                            onClick = { page = name; menuExpanded = false }
+                        )
+                    }
+                }
+            }
         }
         Box(Modifier.fillMaxWidth().weight(1f)) {
             when (page) {
@@ -113,6 +130,11 @@ fun DashboardShell(
                 "Sensors", "Device Sensors" -> DeviceSensorScreen(activity, sensors, requestLocation)
                 "FaultCodes", "Fault Codes" -> FaultScreen(vehicle)
                 "Settings" -> DashboardSettings(runtime)
+                "Logs" -> Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())
+                    .padding(horizontal = 12.dp, vertical = 6.dp)) {
+                    TripRecordingsSection(activity, runtime)
+                }
+                else -> MainInstruments(vehicle, sensors, runtime, now)
             }
         }
         if (page == "Dashboard") {
@@ -126,7 +148,7 @@ fun DashboardShell(
                 Box(Modifier.weight(1f).heightIn(min = 48.dp)
                     .background(if (hasFault) zoneColor(GaugeZone.CAUTION) else if (selected) Color(0xFF20333E) else surface,
                         RoundedCornerShape(5.dp))
-                    .clickable { page = name }.padding(horizontal = 2.dp, vertical = 10.dp),
+                    .clickable { menuExpanded = false; page = name }.padding(horizontal = 2.dp, vertical = 10.dp),
                     contentAlignment = Alignment.Center) {
                     Text(name, color = if (hasFault) background else if (selected) accent else secondaryText,
                         fontSize = 13.sp,
@@ -134,6 +156,26 @@ fun DashboardShell(
                         textAlign = TextAlign.Center)
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun SettingsGearButton(onClick: () -> Unit) {
+    Box(Modifier.size(48.dp).clickable(onClick = onClick).semantics { contentDescription = "Settings Menu" },
+        contentAlignment = Alignment.Center) {
+        Canvas(Modifier.size(24.dp)) {
+            val radius = size.minDimension / 2f
+            for (i in 0 until 8) {
+                val angle = Math.PI * i / 4
+                val x = cos(angle).toFloat()
+                val y = sin(angle).toFloat()
+                drawLine(primaryText, Offset(center.x + x * radius * .67f, center.y + y * radius * .67f),
+                    Offset(center.x + x * radius * .96f, center.y + y * radius * .96f),
+                    strokeWidth = radius * .33f)
+            }
+            drawCircle(primaryText, radius * .78f, style = Stroke(radius * .28f))
+            drawCircle(primaryText, radius * .28f, style = Stroke(radius * .12f))
         }
     }
 }
@@ -188,7 +230,7 @@ private fun MainInstruments(
         Column(columnModifier.padding(horizontal = 12.dp, vertical = 3.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                InstrumentValue("Speed", speed?.let { fmt("%.1f", it) } ?: "—", "mph", valueSize, wide,
+                InstrumentValue("Speed", speed?.let { fmt("%.0f", it) } ?: "—", "mph", valueSize, wide,
                     Modifier.weight(1f).fillMaxHeight())
                 InstrumentValue("Gear", gear ?: "—", "", valueSize, wide, Modifier.weight(1f).fillMaxHeight())
                 InstrumentValue("Altitude", feet(fix?.altitudeM?.takeIf { it.isFinite() }),
@@ -452,7 +494,7 @@ private fun TripSummary(trip: TripSnapshot, wide: Boolean) {
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             TripValue(ParameterValue("Elevation Gain", "ft", feet(trip.ascentM)), wide, Modifier.weight(1f))
             TripValue(ParameterValue("Elevation Loss", "ft", feet(trip.descentM)), wide, Modifier.weight(1f))
-            TripValue(elapsedParameter("Stop Time", trip.stopMs.takeIf { trip.started }), wide, Modifier.weight(1f))
+            TripValue(elapsedParameter("Stop Time", trip.totalStopMs.takeIf { trip.started }), wide, Modifier.weight(1f))
         }
     }
 }
@@ -494,9 +536,18 @@ private fun TripScreen(activity: ComponentActivity, runtime: DashboardRuntime) {
     val summary = listOf(
         ParameterValue("Distance", "mi", miles(t.distanceM)),
         d("Trip Time", t.elapsedMs),
-        ParameterValue("Avg Moving Speed", "mph", movingMph(t)),
+        ParameterValue("Avg Moving Speed", "mph", movingMph(t))
+    )
+    val temperatures = listOf(
+        ParameterValue("Min Outside Temp", "f", LiveField.OUTSIDE.formatNumber(t.minOutsideTempF)),
+        ParameterValue("Max Outside Temp", "f", LiveField.OUTSIDE.formatNumber(t.maxOutsideTempF)),
+        ParameterValue("Avg Outside Temp", "f", LiveField.OUTSIDE.formatNumber(t.avgOutsideTempF))
+    )
+    val start = listOf(
         ParameterValue("Start Date", "", localDate(t.startUtcMs)),
-        ParameterValue("Start Time", "", localTime(t.startUtcMs)),
+        ParameterValue("Start Time", "", localTime(t.startUtcMs))
+    )
+    val end = listOf(
         ParameterValue("End Date", "", localDate(t.endUtcMs.takeUnless { t.running })),
         ParameterValue("End Time", "", localTime(t.endUtcMs.takeUnless { t.running }))
     )
@@ -515,13 +566,17 @@ private fun TripScreen(activity: ComponentActivity, runtime: DashboardRuntime) {
     )
     val states = listOf(
         breakdown("Moving Time", t.movingMs),
-        breakdown("Stop Time", t.stopMs),
-        breakdown("Total Idle Time", t.idleMs)
-    ) + MotionState.values().filter { it != MotionState.MOVING }.map { breakdown(it.label, t.duration(it)) } +
-        listOf(breakdown("Disconnect Time", t.disconnectMs))
+        breakdown("Stop Time", t.totalStopMs),
+        breakdown("Idle Time", t.idleMs),
+        breakdown("Stop/Unknown Time", t.stopUnknownMs),
+        breakdown("ESS Stop Time", t.duration(MotionState.ESS)),
+        breakdown("Disconnect Time", t.disconnectMs)
+    )
+    val gearTimes = t.displayedGearMs()
+    val gears = MovingGear.values().map { breakdown(it.label, gearTimes.getValue(it)) }
 
     BoxWithConstraints(Modifier.fillMaxSize()) {
-        val twoColumns = maxWidth >= 600.dp
+        val wide = maxWidth >= 600.dp
         Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 12.dp, vertical = 6.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween,
@@ -530,40 +585,63 @@ private fun TripScreen(activity: ComponentActivity, runtime: DashboardRuntime) {
                 Text(when { t.running -> "Recording"; t.interrupted -> "Interrupted"; t.started -> "Ended"; else -> "Not Started" },
                     color = if (t.running) available else secondaryText, fontSize = 14.sp)
             }
-            if (twoColumns) {
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        TripSection("Trip Summary", summary)
-                        TripSection("Elevation", altitude)
-                        TripSection("Inclination", inclination)
-                    }
-                    Column(Modifier.weight(1f)) { TripSection("Time Breakdown", states) }
-                }
-            } else {
-                TripSection("Trip Summary", summary)
-                TripSection("Elevation", altitude)
-                TripSection("Inclination", inclination)
-                TripSection("Time Breakdown", states)
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                summary.forEach { TripValue(it, wide, Modifier.weight(1f)) }
             }
-            Text("ESS is estimated from zero speed, zero RPM, and actual neutral gear.",
-                color = secondaryText, fontSize = 12.sp)
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                temperatures.forEach { TripTemperatureValue(it, wide, Modifier.weight(1f)) }
+            }
+            TripDivider()
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(18.dp)) {
+                Column(Modifier.weight(1f)) { TripSection("", start, wide) }
+                Column(Modifier.weight(1f)) { TripSection("", end, wide) }
+            }
+            TripDivider()
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(18.dp)) {
+                Column(Modifier.weight(1f)) { TripSection("Elevation", altitude, wide) }
+                Column(Modifier.weight(1f)) { TripSection("Inclination", inclination, wide) }
+            }
+            TripDivider()
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(18.dp)) {
+                Column(Modifier.weight(1f)) { TripSection("Time Breakdown", states, wide) }
+                Column(Modifier.weight(1f)) { TripSection("Moving Time By Gear", gears, wide) }
+            }
             if (runtime.tripNotice.isNotBlank()) Text(runtime.tripNotice, color = secondaryText, fontSize = 14.sp)
-            TripRecordingsSection(activity, runtime)
         }
     }
 }
 
 @Composable
-private fun TripSection(title: String, entries: List<ParameterValue>) {
+private fun TripTemperatureValue(parameter: ParameterValue, wide: Boolean, modifier: Modifier) {
+    Column(modifier.padding(horizontal = 3.dp), verticalArrangement = Arrangement.spacedBy(1.dp),
+        horizontalAlignment = Alignment.CenterHorizontally) {
+        Text(parameterTitle(parameter.label, parameter.unit), color = secondaryText,
+            fontSize = (if (wide) 13 else 11).sp, lineHeight = (if (wide) 16 else 14).sp,
+            modifier = Modifier.fillMaxWidth().heightIn(min = if (wide) 16.dp else 28.dp),
+            textAlign = TextAlign.Center)
+        Text(parameter.value, color = secondaryText, fontSize = (if (wide) 18 else 15).sp,
+            fontWeight = FontWeight.Medium, maxLines = 1, textAlign = TextAlign.Center)
+    }
+}
+
+@Composable
+private fun TripDivider() {
+    Box(Modifier.fillMaxWidth().height(1.dp).background(border))
+}
+
+@Composable
+private fun TripSection(title: String, entries: List<ParameterValue>, wide: Boolean) {
     Column(Modifier.fillMaxWidth()) {
-        Text(title, color = primaryText, fontSize = 17.sp, fontWeight = FontWeight.Bold,
+        if (title.isNotEmpty()) Text(title, color = primaryText, fontSize = (if (wide) 19 else 17).sp, fontWeight = FontWeight.Bold,
             modifier = Modifier.padding(top = 4.dp, bottom = 4.dp))
         for (parameter in entries) {
-            Row(Modifier.fillMaxWidth().padding(vertical = 3.dp), horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalAlignment = Alignment.CenterVertically) {
-                Text(parameterTitle(parameter.label, parameter.unit), Modifier.weight(1.15f),
-                    color = secondaryText, fontSize = 14.sp, lineHeight = 17.sp)
-                Text(parameter.value, Modifier.weight(1f), color = primaryText, fontSize = 15.sp, lineHeight = 18.sp,
+            Row(Modifier.fillMaxWidth().heightIn(min = if (wide) 36.dp else 28.dp).padding(vertical = 3.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text(parameterTitle(parameter.label, parameter.unit), Modifier.weight(1.75f),
+                    color = secondaryText, fontSize = (if (wide) 16 else 14).sp,
+                    lineHeight = (if (wide) 19 else 17).sp)
+                Text(parameter.value, Modifier.weight(1f), color = primaryText,
+                    fontSize = (if (wide) 17 else 15).sp, lineHeight = (if (wide) 20 else 18).sp,
                     textAlign = TextAlign.End)
             }
         }

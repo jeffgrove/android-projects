@@ -60,4 +60,18 @@ class GaugeSpecTest {
         }
     }
 
+    @Test
+    fun temperatureWarmupBandsAreGreenWithoutChangingWarningThresholds() {
+        for (temp in listOf(40.0, 100.0, 189.9, 210.0, 234.9))
+            assertEquals(GaugeZone.NORMAL, GaugeSpec.COOLANT.zone(temp, 800.0))
+        assertEquals(GaugeZone.CAUTION, GaugeSpec.COOLANT.zone(235.0, 800.0))
+        assertEquals(GaugeZone.CRITICAL, GaugeSpec.COOLANT.zone(248.0, 800.0))
+        for (temp in listOf(40.0, 80.0, 159.9, 185.0, 214.9))
+            assertEquals(GaugeZone.NORMAL, GaugeSpec.TRANSMISSION.zone(temp, 800.0))
+        assertEquals(GaugeZone.CAUTION, GaugeSpec.TRANSMISSION.zone(215.0, 800.0))
+        assertEquals(GaugeZone.CRITICAL, GaugeSpec.TRANSMISSION.zone(240.0, 800.0))
+        assertFalse(GaugeSpec.COOLANT.bands(null).any { it.zone == GaugeZone.NEUTRAL })
+        assertFalse(GaugeSpec.TRANSMISSION.bands(null).any { it.zone == GaugeZone.NEUTRAL })
+    }
+
 }

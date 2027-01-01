@@ -160,7 +160,7 @@ class DashboardRuntime private constructor(private val app: Application) {
     fun startTrip() {
         if (trip.running || startingTrip) return
         if (serviceTypes() == 0) {
-            tripNotice = "Enable Precise Location or Bluetooth Access in Diagnostics Before Starting a Trip."
+            tripNotice = "Enable Precise Location or Bluetooth Access in Vehicle Data or Sensors Before Starting a Trip."
             return
         }
         startingTrip = true
@@ -239,9 +239,11 @@ class DashboardRuntime private constructor(private val app: Application) {
         } else gpsMotion.accept(fix.elapsedNanos / 1_000_000L, now, fix.speedMps?.toDouble(),
             fix.horizontalAccuracyM?.toDouble(), fix.speedAccuracyMps?.toDouble())
         val selectedSpeed = speed ?: gnssSpeed
+        val outsideTemp = vehicle.readings[LiveField.OUTSIDE]
+            .freshNumber(now, LiveField.OUTSIDE.intervalMs + 5000L)
         val sample = TripSample(now, selectedSpeed, rpm, gear, vehicle.connected,
             fix?.altitudeM, fix?.verticalAccuracyM?.toDouble(),
-            fix?.elapsedNanos?.div(1_000_000L))
+            fix?.elapsedNanos?.div(1_000_000L), outsideTempF = outsideTemp)
         metrics.accept(sample)
         trip = metrics.snapshot(now)
         if (write) appendLog(wall, fix, rawFix, sample, speed, gnssSpeed)
@@ -282,7 +284,7 @@ class DashboardRuntime private constructor(private val app: Application) {
                 trip.ascentM?.times(3.280839895), trip.descentM?.times(3.280839895),
                 rawFix?.horizontalAccuracyM, rawFix?.verticalAccuracyM, rawFix?.speedAccuracyMps,
                 rawFix?.let { (s.elapsedMs - it.elapsedNanos / 1_000_000L).takeIf { age -> age >= 0L } },
-                live(LiveField.OUTSIDE), BuildConfig.VERSION_NAME
+                s.outsideTempF, BuildConfig.VERSION_NAME
             )
             val line = TripLogSchema.line(row)
             log.write(line)
@@ -315,6 +317,12 @@ class DashboardRuntime private constructor(private val app: Application) {
             put("start", s.startUtcMs)
             put("end", s.endUtcMs ?: wall)
             for (state in MotionState.values()) put(state.name, s.duration(state))
+            put("moving_gear_ms", JSONObject().apply {
+                for (gear in MovingGear.values()) put(gear.name, s.movingGearMs[gear] ?: 0L)
+            })
+            put("min_outside_temp_f", s.minOutsideTempF)
+            put("max_outside_temp_f", s.maxOutsideTempF)
+            put("avg_outside_temp_f", s.avgOutsideTempF)
             put("gauge_extrema", JSONObject().apply {
                 for ((field, range) in gaugeExtrema) {
                     put(field.name, JSONObject().apply {
@@ -353,7 +361,13 @@ class DashboardRuntime private constructor(private val app: Application) {
             disconnectMs = json.optLong("disconnect"), startUtcMs = json.optLong("start"),
             endUtcMs = json.optLong("end").takeIf { it > 0 },
             minPitchDeg = number("min_pitch"), maxPitchDeg = number("max_pitch"),
-            minRollDeg = number("min_roll"), maxRollDeg = number("max_roll")
+            minRollDeg = number("min_roll"), maxRollDeg = number("max_roll"),
+            movingGearMs = json.optJSONObject("moving_gear_ms")?.let { gearTimes ->
+                MovingGear.values().associateWith { gear -> gearTimes.optLong(gear.name).coerceAtLeast(0L) }
+            } ?: emptyMap(),
+            minOutsideTempF = number("min_outside_temp_f"),
+            maxOutsideTempF = number("max_outside_temp_f"),
+            avgOutsideTempF = number("avg_outside_temp_f")
         )
     }.getOrDefault(TripSnapshot())
 }
