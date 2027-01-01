@@ -18,13 +18,24 @@ enum class LiveField(
     VOLTAGE("Control module voltage", 0x42, 2, 10000),
     TRANSMISSION("Transmission temperature", null, 1, 5000);
 
-    fun format(raw: Int): String = when (this) {
-        RPM -> String.format(Locale.US, "%.0f rpm", raw / 4.0)
-        SPEED -> String.format(Locale.US, "%.1f mph", raw / 1.609344)
-        COOLANT, INTAKE -> String.format(Locale.US, "%.0f °F", raw * 1.8 - 40)
-        LOAD, THROTTLE -> String.format(Locale.US, "%.1f %%", raw * 100.0 / 255)
-        VOLTAGE -> String.format(Locale.US, "%.2f V", raw / 1000.0)
-        TRANSMISSION -> String.format(Locale.US, "%.0f °F", raw * 1.8 - 40)
+    fun numeric(raw: Int): Double = when (this) {
+        RPM -> raw / 4.0
+        SPEED -> raw / 1.609344
+        COOLANT, INTAKE, TRANSMISSION -> raw * 1.8 - 40
+        LOAD, THROTTLE -> raw * 100.0 / 255
+        VOLTAGE -> raw / 1000.0
+    }
+
+    fun format(raw: Int): String {
+        val value = numeric(raw)
+        val format = when (this) {
+            RPM -> "%.0f rpm"
+            SPEED -> "%.1f mph"
+            COOLANT, INTAKE, TRANSMISSION -> "%.0f °F"
+            LOAD, THROTTLE -> "%.1f %%"
+            VOLTAGE -> "%.2f V"
+        }
+        return String.format(Locale.US, format, value)
     }
 }
 

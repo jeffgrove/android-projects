@@ -26,7 +26,8 @@ data class MotionReading(
     val acceleration: SensorVector? = null,
     val gravity: SensorVector? = null,
     val gyro: SensorVector? = null,
-    val gravitySource: String = "Waiting for data"
+    val gravitySource: String = "Waiting for data",
+    val rawGravity: SensorVector? = null
 )
 
 data class GpsFix(
@@ -55,6 +56,30 @@ class DeviceSensorModel(private val app: Application) : AndroidViewModel(app), S
     val gpsAdvertised = app.packageManager.hasSystemFeature(PackageManager.FEATURE_LOCATION_GPS)
     val gpsProviderPresent: Boolean
         get() = locations?.hasProvider(LocationManager.GPS_PROVIDER) == true
+
+    private val tripMetrics = TripMetrics()
+    var trip by mutableStateOf(TripSnapshot())
+        private set
+
+    fun startTrip() {
+        tripMetrics.start(SystemClock.elapsedRealtimeNanos())
+        updateTrip()
+    }
+
+    fun endTrip() {
+        tripMetrics.end(SystemClock.elapsedRealtimeNanos())
+        updateTrip()
+    }
+
+    fun resetTrip() {
+        tripMetrics.reset()
+        updateTrip()
+    }
+
+    private fun updateTrip() {
+        val snapshot = tripMetrics.snapshot(SystemClock.elapsedRealtimeNanos())
+        if (snapshot != trip) trip = snapshot
+    }
 
     var motion by mutableStateOf(MotionReading())
         private set
@@ -101,22 +126,31 @@ class DeviceSensorModel(private val app: Application) : AndroidViewModel(app), S
             if (!active) return
             val now = SystemClock.elapsedRealtimeNanos()
             val acceleration = currentAcceleration?.takeIf { now - accelTime < 1_000_000_000L }
-            val gravity = currentGravity?.takeIf { now - gravityTime < 1_000_000_000L }
+            val rawGravity = currentGravity?.takeIf { now - gravityTime < 1_000_000_000L }
             val filtered = filteredAcceleration?.takeIf { acceleration != null }
+            val usableAndroidGravity = InclinationMath.usableGravity(rawGravity)
+            val chosenGravity = InclinationMath.preferredGravity(rawGravity, filtered)
             val gyro = currentGyro?.takeIf { now - gyroTime < 1_000_000_000L }
             motion = MotionReading(
-                acceleration, gravity ?: filtered, gyro,
-                when {
-                    gravity != null -> "Android gravity sensor"
-                    filtered != null -> "Low-pass filtered accelerometer (0.5 s)"
+                acceleration = acceleration,
+                gravity = chosenGravity,
+                gyro = gyro,
+                gravitySource = when {
+                    usableAndroidGravity != null -> "Android gravity sensor"
+                    chosenGravity != null && rawGravity != null ->
+                        "Low-pass filtered accelerometer (0.5 s) — Android gravity invalid"
+                    chosenGravity != null -> "Low-pass filtered accelerometer (0.5 s)"
+                    rawGravity != null || filtered != null -> "No valid gravity vector"
                     accelRegistered || gravityRegistered -> "Waiting for motion sensor data"
                     else -> "No usable inclination sensor"
-                }
+                },
+                rawGravity = rawGravity
             )
             fixAgeSeconds = fix?.let { ((now - it.elapsedNanos) / 1_000_000_000L).coerceAtLeast(0L) }
             if (gpsRunning && fixAgeSeconds != null && fixAgeSeconds!! > 5L) {
                 gpsStatus = "Last GPS fix is stale"
             }
+            updateTrip()
             handler.postDelayed(this, 100L)
         }
     }
@@ -135,6 +169,14 @@ class DeviceSensorModel(private val app: Application) : AndroidViewModel(app), S
                 location.bearing.takeIf { location.hasBearing() },
                 location.elapsedRealtimeNanos
             )
+            fix?.let { current ->
+                tripMetrics.accept(TripSample(
+                    current.elapsedNanos, current.speedMps?.toDouble(),
+                    current.horizontalAccuracyM?.toDouble(), current.altitudeM,
+                    current.verticalAccuracyM?.toDouble()
+                ))
+                updateTrip()
+            }
             fixAgeSeconds = 0
             gpsStatus = "GPS fix received"
         }
@@ -148,6 +190,7 @@ class DeviceSensorModel(private val app: Application) : AndroidViewModel(app), S
 
         override fun onProviderDisabled(provider: String) {
             if (active && provider == LocationManager.GPS_PROVIDER) {
+                tripMetrics.breakSegment()
                 fix = null
                 fixAgeSeconds = null
                 satellites = null
@@ -289,6 +332,7 @@ class DeviceSensorModel(private val app: Application) : AndroidViewModel(app), S
     }
 
     private fun stopGps() {
+        tripMetrics.breakSegment()
         if (gpsRunning) {
             gpsRunning = false
             runCatching { locations?.removeUpdates(locationListener) }

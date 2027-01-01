@@ -16,15 +16,12 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.LifecycleEventObserver
 import java.util.Locale
 
 private val green = Color(0xFF81C995)
@@ -37,22 +34,6 @@ fun DeviceSensorScreen(
     requestLocationPermission: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    DisposableEffect(activity, model) {
-        val observer = LifecycleEventObserver { _, event ->
-            when (event) {
-                Lifecycle.Event.ON_RESUME -> model.start()
-                Lifecycle.Event.ON_PAUSE -> model.stop()
-                else -> Unit
-            }
-        }
-        activity.lifecycle.addObserver(observer)
-        if (activity.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) model.start()
-        onDispose {
-            activity.lifecycle.removeObserver(observer)
-            model.stop()
-        }
-    }
-
     // This is read whenever sensor samples recompose the screen. Android
     // reports rotation from the device's natural orientation, not portrait.
     val motion = model.motion
@@ -146,7 +127,9 @@ private fun MotionPanel(model: DeviceSensorModel, motion: MotionReading, rotatio
         Text("Accelerometer: ${model.accelerometerInfo}", color = Color.LightGray, fontSize = 13.sp)
         VectorRows(motion.acceleration, "m/s²")
         SensorRow("Acceleration magnitude", motion.acceleration?.let { number("%.3f m/s²", it.length()) } ?: "—")
-        Text("Gravity: ${model.gravityInfo}", color = Color.LightGray, fontSize = 13.sp)
+        Text("Android gravity sensor: ${model.gravityInfo}", color = Color.LightGray, fontSize = 13.sp)
+        VectorRows(motion.rawGravity, "m/s²")
+        Text("Gravity used for inclination", color = Color.LightGray, fontSize = 13.sp)
         VectorRows(gravity, "m/s²")
         Text("Gyroscope: ${model.gyroscopeInfo}", color = Color.LightGray, fontSize = 13.sp)
         VectorRows(motion.gyro, "rad/s")

@@ -62,6 +62,25 @@ class InclinationMathTest {
     }
 
     @Test
+    fun selectsFilteredAccelerometerWhenAndroidGravityIsInvalid() {
+        val zero = SensorVector(0.0, 0.0, 0.0)
+        val measured = SensorVector(0.0, 9.805, 0.0)
+        val hardware = SensorVector(0.0, 9.81, 0.0)
+        assertEquals(measured, InclinationMath.preferredGravity(zero, measured))
+        assertEquals(measured, InclinationMath.preferredGravity(null, measured))
+        assertEquals(hardware, InclinationMath.preferredGravity(hardware, measured))
+        assertEquals(measured, InclinationMath.preferredGravity(SensorVector(0.0, Double.NaN, 0.0), measured))
+        assertEquals(measured, InclinationMath.preferredGravity(SensorVector(0.0, 90.0, 0.0), measured))
+        assertNull(InclinationMath.preferredGravity(zero, null))
+        assertNull(InclinationMath.preferredGravity(zero, zero))
+        val angle = requireNotNull(InclinationMath.angles(
+            requireNotNull(InclinationMath.preferredGravity(zero, measured)), 0
+        ))
+        assertEquals(0.0, angle.pitch, delta)
+        assertEquals(0.0, angle.roll, delta)
+    }
+
+    @Test
     fun rejectsFlatOrInvalidCalibration() {
         assertNull(InclinationMath.calibrate(SensorVector(0.0, 0.0, 9.8)))
         assertNull(InclinationMath.calibrate(SensorVector(0.0, 0.0, 0.0)))

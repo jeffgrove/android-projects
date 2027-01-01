@@ -18,7 +18,6 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
@@ -27,7 +26,6 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -65,56 +63,32 @@ class MainActivity : ComponentActivity() {
 
         setContent {
             JeepDashboardTheme {
-                var showSensors by rememberSaveable { mutableStateOf(false) }
-                Column(
-                    modifier = Modifier.fillMaxSize().background(Color.Black).safeDrawingPadding()
-                ) {
-                    Text(
-                        text = "Jeep Dashboard v${BuildConfig.VERSION_NAME}",
-                        color = Color.White, fontSize = 24.sp,
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
-                    )
-                    Row(
-                        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Button(
-                            onClick = { showSensors = false },
-                            modifier = Modifier.weight(1f),
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = if (showSensors) Color(0xFF303030) else Color(0xFF285A8E),
-                                contentColor = Color.White
-                            )
-                        ) { Text("Vehicle data") }
-                        Button(
-                            onClick = { showSensors = true },
-                            modifier = Modifier.weight(1f),
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = if (showSensors) Color(0xFF285A8E) else Color(0xFF303030),
-                                contentColor = Color.White
-                            )
-                        ) { Text("Device sensors") }
+                DashboardShell(
+                    activity = this@MainActivity,
+                    vehicle = model,
+                    sensors = sensorModel,
+                    requestBluetooth = {
+                        permissionLauncher.launch(Manifest.permission.BLUETOOTH_CONNECT)
+                    },
+                    requestLocation = {
+                        locationPermissionLauncher.launch(arrayOf(
+                            Manifest.permission.ACCESS_FINE_LOCATION,
+                            Manifest.permission.ACCESS_COARSE_LOCATION
+                        ))
                     }
-                    if (showSensors) {
-                        DeviceSensorScreen(
-                            activity = this@MainActivity,
-                            model = sensorModel,
-                            requestLocationPermission = {
-                                locationPermissionLauncher.launch(arrayOf(
-                                    Manifest.permission.ACCESS_FINE_LOCATION,
-                                    Manifest.permission.ACCESS_COARSE_LOCATION
-                                ))
-                            },
-                            modifier = Modifier.weight(1f)
-                        )
-                    } else {
-                        Dashboard(model) {
-                            permissionLauncher.launch(Manifest.permission.BLUETOOTH_CONNECT)
-                        }
-                    }
-                }
+                )
             }
         }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        sensorModel.start()
+    }
+
+    override fun onPause() {
+        sensorModel.stop()
+        super.onPause()
     }
 
     override fun onStop() {
@@ -128,7 +102,8 @@ class MainActivity : ComponentActivity() {
 data class Reading(
     val value: String = "—",
     val detail: String = "",
-    val valid: Boolean = false
+    val valid: Boolean = false,
+    val numeric: Double? = null
 )
 
 class BluetoothDashboardModel(application: Application) : AndroidViewModel(application) {
@@ -273,7 +248,7 @@ class BluetoothDashboardModel(application: Application) : AndroidViewModel(appli
                     val result = ObdProtocol.transmission(reply)
                     val raw = result.raw
                     reading = when {
-                        raw != null -> Reading(field.format(raw), valid = true)
+                        raw != null -> Reading(field.format(raw), valid = true, numeric = field.numeric(raw))
                         result.explicitlyRejected -> {
                             // As in V1, stop sending an explicitly refused DID.
                             rejected.add(field)
@@ -289,7 +264,9 @@ class BluetoothDashboardModel(application: Application) : AndroidViewModel(appli
                     reading = if (data == null) {
                         Reading(detail = replySummary(reply))
                     } else {
-                        Reading(field.format(ObdProtocol.unsigned(data)), valid = true)
+                        ObdProtocol.unsigned(data).let { raw ->
+                            Reading(field.format(raw), valid = true, numeric = field.numeric(raw))
+                        }
                     }
                 }
                 nextDue[field] = SystemClock.elapsedRealtime() + interval

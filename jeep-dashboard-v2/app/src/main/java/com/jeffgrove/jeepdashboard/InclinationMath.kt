@@ -26,6 +26,17 @@ data class Inclination(val pitch: Double, val roll: Double)
 object InclinationMath {
     private val screenForward = SensorVector(0.0, 0.0, -1.0)
 
+    /**
+     * Gravity should be near 1 g. Reject zero, nonfinite, and implausible
+     * vectors rather than using them to calculate an inclination.
+     * The wide range allows modest dynamic acceleration during slow travel.
+     */
+    fun usableGravity(v: SensorVector?): SensorVector? =
+        v?.takeIf { it.length() in 7.0..12.0 }
+
+    fun preferredGravity(androidGravity: SensorVector?, filteredAcceleration: SensorVector?): SensorVector? =
+        usableGravity(androidGravity) ?: usableGravity(filteredAcceleration)
+
     /** Surface rotation is 0, 1, 2, or 3 (quarter turns from natural orientation). */
     fun toScreen(v: SensorVector, rotation: Int): SensorVector = when (rotation) {
         1 -> SensorVector(-v.y, v.x, v.z)
