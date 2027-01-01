@@ -147,14 +147,37 @@ class ObdSession(private val socket: BluetoothSocket) : Closeable {
         return command(String.format(Locale.US, "01%02X", pid))
     }
 
-    fun readTransmission(): String {
-        // TCM request and response addresses, read-only DID 04FE from V1.05.
-        setting("ATSH7E1")
-        val reply = command("2204FE")
-        // Restore the functional header before any subsequent standard request.
-        // A transport exception ends the entire session instead.
+    fun readDid(field: LiveField): String {
+        val (header, request) = when (field) {
+            LiveField.TRANSMISSION -> "7E1" to "2204FE"
+            LiveField.GEAR -> "7E1" to "225503"
+            LiveField.OIL -> "7E0" to "22022A"
+            else -> error("Not a verified DID")
+        }
+        setting("ATSH$header")
+        val reply = command(request)
         setting("ATSH7DF")
         return reply
+    }
+
+    fun readFaultCodes(): Map<String, List<String>?> {
+        // Same functional Mode 03/07 requests as V1; each ECU is parsed separately.
+        val stored = command("03")
+        val pending = command("07")
+        val result = linkedMapOf<String, List<String>?>()
+        for (ecu in 0x7E8..0x7EF) {
+            val a = ObdProtocol.faultCodes(stored, ecu, 3)
+            val b = ObdProtocol.faultCodes(pending, ecu, 7)
+            if (ecu > 0x7E9 && a == null && b == null) continue
+            val name = when (ecu) {
+                ObdProtocol.PCM -> "PCM"
+                ObdProtocol.TCM -> "TCM"
+                else -> "ECU %03X".format(ecu)
+            }
+            result["$name Stored"] = a
+            result["$name Pending"] = b
+        }
+        return result
     }
 
     override fun close() {

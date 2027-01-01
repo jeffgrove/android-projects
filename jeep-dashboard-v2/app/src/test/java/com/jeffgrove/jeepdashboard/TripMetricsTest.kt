@@ -1,90 +1,115 @@
 package com.jeffgrove.jeepdashboard
 
-import org.junit.Assert.assertEquals
-import org.junit.Assert.assertFalse
-import org.junit.Assert.assertNull
-import org.junit.Assert.assertTrue
+import org.junit.Assert.*
 import org.junit.Test
 
 class TripMetricsTest {
-    private fun seconds(t: Long) = t * 1_000_000_000L
-
     private fun sample(
-        t: Long,
-        speed: Double? = 2.0,
-        horizontal: Double? = 3.0,
-        altitude: Double? = 100.0,
-        vertical: Double? = 3.0
-    ) = TripSample(seconds(t), speed, horizontal, altitude, vertical)
+        seconds: Long, speed: Double? = 2.0, rpm: Double? = 800.0, gear: Int? = 1,
+        connected: Boolean = true, altitude: Double? = 100.0, accuracy: Double? = 3.0
+    ) = TripSample(seconds * 1000, speed, rpm, gear, connected, altitude, accuracy, seconds * 1000)
 
     @Test
-    fun startsWithNoGpsValuesThenIntegratesSpeedAndFreezesWhenEnded() {
+    fun stateClassification() {
+        assertEquals(MotionState.MOVING, sample(0, gear = 11).state())
+        assertEquals(MotionState.IDLE_PARK, sample(0, 0.0, gear = 13).state())
+        assertEquals(MotionState.IDLE_NEUTRAL, sample(0, 0.0, gear = 0).state())
+        assertEquals(MotionState.IDLE_FORWARD, sample(0, 0.0, gear = 1).state())
+        assertEquals(MotionState.IDLE_REVERSE, sample(0, 0.0, gear = 11).state())
+        assertEquals(MotionState.IDLE_UNKNOWN_GEAR, sample(0, 0.0, gear = null).state())
+        assertEquals(MotionState.ESS, sample(0, 0.0, 0.0, 0).state())
+        assertEquals(MotionState.ENGINE_OFF, sample(0, 0.0, 0.0, 13).state())
+        assertEquals(MotionState.STOP_UNKNOWN_ENGINE, sample(0, 0.0, 0.0, 0, false).state())
+        assertEquals(MotionState.STOP_UNKNOWN_ENGINE, sample(0, 0.0, rpm = null).state())
+        assertEquals(MotionState.UNKNOWN, sample(0, null).state())
+    }
+
+    @Test
+    fun elapsedMovingStopUnknownAndDisconnectDoNotDoubleCount() {
         val trip = TripMetrics()
-        trip.start(seconds(0))
-        assertNull(trip.snapshot(seconds(0)).distanceM)
+        trip.start(0, 100000)
+        trip.accept(sample(0))
+        trip.accept(sample(1, connected = false, gear = null, rpm = null))
+        trip.accept(sample(2, connected = false, gear = null, rpm = null))
+        trip.accept(sample(3, 0.0, connected = false, rpm = null))
+        trip.accept(sample(4, 0.0, connected = false, rpm = null))
+        trip.accept(sample(5, null, connected = false, rpm = null))
+        trip.accept(sample(6, null, connected = false, rpm = null))
+        trip.end(6000, 106000)
+        val result = trip.snapshot(9000)
+        assertFalse(result.running)
+        assertEquals(6000L, result.elapsedMs)
+        assertEquals(3000L, result.movingMs)
+        assertEquals(1000L, result.stopMs)
+        assertEquals(2000L, result.duration(MotionState.UNKNOWN))
+        assertEquals(5000L, result.disconnectMs)
+        assertEquals(6.0, result.distanceM!!, 1e-9)
+        assertEquals(4.473872584, result.avgMovingMph!!, 1e-9)
+        assertEquals(result.elapsedMs, result.durations.values.sum())
+    }
+
+    @Test
+    fun longGapNeverIntegratesMissingDistance() {
+        val trip = TripMetrics()
+        trip.start(0, 0)
+        trip.accept(sample(0))
         trip.accept(sample(1))
-        trip.accept(sample(2))
-        trip.accept(sample(3))
-        assertEquals(4.0, trip.snapshot(seconds(3)).distanceM!!, 1e-9)
-        trip.end(seconds(4))
-        trip.accept(sample(5))
-        val done = trip.snapshot(seconds(60))
-        assertFalse(done.running)
-        assertTrue(done.started)
-        assertEquals(4L, done.elapsedSeconds)
-        assertEquals(4.0, done.distanceM!!, 1e-9)
-        trip.reset()
-        assertFalse(trip.snapshot(seconds(60)).started)
+        trip.accept(sample(10))
+        trip.accept(sample(11))
+        trip.accept(sample(11)) // duplicate
+        trip.accept(sample(9)) // out of order
+        val result = trip.snapshot(11000)
+        assertEquals(4.0, result.distanceM!!, 1e-9)
+        assertEquals(9000L, result.duration(MotionState.UNKNOWN))
+        assertEquals(2000L, result.movingMs)
     }
 
     @Test
-    fun invalidAndMissingGpsDoNotBridgeGaps() {
+    fun continuousIdleAndEssStaySeparate() {
         val trip = TripMetrics()
-        trip.start(seconds(0))
-        trip.accept(sample(1))
-        trip.accept(sample(2))
-        trip.accept(sample(3, horizontal = 50.0))
-        trip.accept(sample(4))
-        trip.accept(sample(20))
-        trip.accept(sample(21))
-        trip.accept(sample(21)) // duplicate
-        trip.accept(sample(19)) // out of order
-        assertEquals(4.0, trip.snapshot(seconds(21)).distanceM!!, 1e-9)
-        trip.breakSegment()
-        trip.accept(sample(22))
-        assertEquals(4.0, trip.snapshot(seconds(22)).distanceM!!, 1e-9)
+        trip.start(0, 0)
+        for (t in 0L..3L) trip.accept(sample(t, 0.0, 800.0, 13))
+        for (t in 4L..8L) trip.accept(sample(t, 0.0, 0.0, 0))
+        val s = trip.snapshot(8000)
+        assertEquals(3000L, s.idleMs)
+        assertEquals(4000L, s.duration(MotionState.ESS))
+        assertEquals(8000L, s.stopMs)
+        assertEquals(0.0, s.distanceM!!, 1e-9)
+        assertNull(s.avgMovingMph)
     }
 
     @Test
-    fun stationaryFixesDoNotProduceDistanceOrElevationGain() {
+    fun altitudeNoiseWhileStoppedDoesNotCountAsGain() {
         val trip = TripMetrics()
-        trip.start(seconds(0))
-        for (t in 1L..30L) trip.accept(sample(t, speed = 0.1, altitude = 100.0 + t))
-        val reading = trip.snapshot(seconds(30))
-        assertEquals(0.0, reading.distanceM!!, 1e-9)
-        assertEquals(0.0, reading.ascentM!!, 1e-9)
-        assertEquals(0.0, reading.descentM!!, 1e-9)
+        trip.start(0, 0)
+        for (t in 0L..30L) trip.accept(sample(t, 0.0, altitude = 100 + t.toDouble()))
+        val s = trip.snapshot(30000)
+        assertEquals(0.0, s.ascentM!!, 1e-9)
+        assertEquals(0.0, s.descentM!!, 1e-9)
+        assertEquals(100.0, s.minAltitudeM!!, 1e-9)
     }
 
     @Test
-    fun ascentAndDescentAccumulateSeparately() {
+    fun climbingAndDescendingAccumulateIndependently() {
         val trip = TripMetrics()
-        trip.start(seconds(0))
-        for (t in 1L..31L) trip.accept(sample(t, altitude = 100.0 + (t - 1) * 2.0))
-        for (t in 32L..61L) trip.accept(sample(t, altitude = 160.0 - (t - 31) * 2.0))
-        val reading = trip.snapshot(seconds(61))
-        assertTrue(reading.ascentM!! > 45.0)
-        assertTrue(reading.descentM!! > 45.0)
-        assertEquals(120.0, reading.distanceM!!, 1e-9)
+        trip.start(0, 0)
+        for (t in 0L..30L) trip.accept(sample(t, altitude = 100.0 + t * 2))
+        for (t in 31L..60L) trip.accept(sample(t, altitude = 160.0 - (t - 30) * 2))
+        val s = trip.snapshot(60000)
+        assertTrue(s.ascentM!! > 45.0)
+        assertTrue(s.descentM!! > 45.0)
+        assertEquals(120.0, s.distanceM!!, 1e-9)
     }
 
     @Test
-    fun missingAltitudeIsNotZero() {
-        val trip = TripMetrics()
-        trip.start(seconds(0))
-        trip.accept(sample(1, altitude = null))
-        trip.accept(sample(2, vertical = null))
-        assertNull(trip.snapshot(seconds(2)).ascentM)
-        assertNull(trip.snapshot(seconds(2)).descentM)
+    fun gpsRejectsPoorAccuracyAndRequiresDistinctFixes() {
+        val f = GpsMotionFilter()
+        assertNull(f.accept(1000, 1000, 1.5, 3.0, null))
+        assertNull(f.accept(1000, 1000, 1.5, 3.0, .3))
+        assertNull(f.accept(1000, 1500, 1.5, 3.0, .3))
+        assertEquals(1.5, f.accept(2000, 2000, 1.5, 3.0, .3)!!, 1e-9)
+        assertNull(f.accept(2000, 5000, 1.5, 3.0, .3))
+        assertNull(f.accept(6000, 6000, .2, 3.0, .3))
+        assertEquals(0.0, f.accept(7000, 7000, .2, 3.0, .3)!!, 1e-9)
     }
 }

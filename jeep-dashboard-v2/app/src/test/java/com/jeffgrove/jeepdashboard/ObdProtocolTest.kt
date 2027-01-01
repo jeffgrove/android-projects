@@ -65,4 +65,25 @@ class ObdProtocolTest {
         assertNull(ObdProtocol.transmission("$first\n7E9 22 03 04 05").raw)
         assertNull(ObdProtocol.transmission("$first\n7E9 21 03").raw)
     }
+    @Test
+    fun gearAndOilUseVerifiedIdentifiersAndEcus() {
+        assertEquals("N", LiveField.GEAR.format(requireNotNull(ObdProtocol.gear("7E9 04 62 55 03 20").raw)))
+        assertEquals("R", LiveField.GEAR.format(requireNotNull(ObdProtocol.gear("7E9 04 62 55 03 1B").raw)))
+        assertEquals("P", LiveField.GEAR.format(requireNotNull(ObdProtocol.gear("7E9 04 62 55 03 0D").raw)))
+        assertEquals("8", LiveField.GEAR.format(requireNotNull(ObdProtocol.gear("7E9 04 62 55 03 08").raw)))
+        assertNull(ObdProtocol.gear("7E8 04 62 55 03 08").raw)
+        assertNull(ObdProtocol.gear("7E9 04 62 55 03 FF").raw)
+        assertEquals(31.32, LiveField.OIL.numeric(requireNotNull(ObdProtocol.oil("7E8 04 62 02 2A 36").raw)), 1e-9)
+        assertNull(ObdProtocol.oil("7E9 04 62 02 2A 36").raw)
+        assertTrue(ObdProtocol.oil("7E8 03 7F 22 31").explicitlyRejected)
+    }
+
+    @Test
+    fun diagnosticCodesDistinguishEmptyAndMissingReplies() {
+        assertEquals(emptyList<String>(), ObdProtocol.faultCodes("7E8 02 43 00", ObdProtocol.PCM, 3))
+        assertEquals(listOf("P0301"), ObdProtocol.faultCodes("7E8 04 43 01 03 01", ObdProtocol.PCM, 3))
+        assertEquals(listOf("U0100"), ObdProtocol.faultCodes("7E9 04 47 01 C1 00", ObdProtocol.TCM, 7))
+        assertNull(ObdProtocol.faultCodes("7E8 04 43 02 03 01", ObdProtocol.PCM, 3))
+        assertNull(ObdProtocol.faultCodes("NO DATA", ObdProtocol.PCM, 3))
+    }
 }

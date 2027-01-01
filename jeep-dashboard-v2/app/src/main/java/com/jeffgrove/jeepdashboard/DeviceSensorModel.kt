@@ -38,7 +38,9 @@ data class GpsFix(
     val verticalAccuracyM: Float?,
     val speedMps: Float?,
     val bearingDegrees: Float?,
-    val elapsedNanos: Long
+    val elapsedNanos: Long,
+    val speedAccuracyMps: Float?,
+    val utcMs: Long
 )
 
 class DeviceSensorModel(private val app: Application) : AndroidViewModel(app), SensorEventListener {
@@ -57,30 +59,6 @@ class DeviceSensorModel(private val app: Application) : AndroidViewModel(app), S
     val gpsProviderPresent: Boolean
         get() = locations?.hasProvider(LocationManager.GPS_PROVIDER) == true
 
-    private val tripMetrics = TripMetrics()
-    var trip by mutableStateOf(TripSnapshot())
-        private set
-
-    fun startTrip() {
-        tripMetrics.start(SystemClock.elapsedRealtimeNanos())
-        updateTrip()
-    }
-
-    fun endTrip() {
-        tripMetrics.end(SystemClock.elapsedRealtimeNanos())
-        updateTrip()
-    }
-
-    fun resetTrip() {
-        tripMetrics.reset()
-        updateTrip()
-    }
-
-    private fun updateTrip() {
-        val snapshot = tripMetrics.snapshot(SystemClock.elapsedRealtimeNanos())
-        if (snapshot != trip) trip = snapshot
-    }
-
     var motion by mutableStateOf(MotionReading())
         private set
     var calibration by mutableStateOf<MountFrame?>(null)
@@ -90,7 +68,7 @@ class DeviceSensorModel(private val app: Application) : AndroidViewModel(app), S
 
     var precisePermission by mutableStateOf(false)
         private set
-    var gpsStatus by mutableStateOf("Not started")
+    var gpsStatus by mutableStateOf("Not Started")
         private set
     var fix by mutableStateOf<GpsFix?>(null)
         private set
@@ -100,7 +78,7 @@ class DeviceSensorModel(private val app: Application) : AndroidViewModel(app), S
         private set
     var usedSatellites by mutableStateOf<Int?>(null)
         private set
-    var gnssStatus by mutableStateOf("Not started")
+    var gnssStatus by mutableStateOf("Not Started")
         private set
 
     private var active = false
@@ -148,9 +126,8 @@ class DeviceSensorModel(private val app: Application) : AndroidViewModel(app), S
             )
             fixAgeSeconds = fix?.let { ((now - it.elapsedNanos) / 1_000_000_000L).coerceAtLeast(0L) }
             if (gpsRunning && fixAgeSeconds != null && fixAgeSeconds!! > 5L) {
-                gpsStatus = "Last GPS fix is stale"
+                gpsStatus = "Last GPS Fix Is Stale"
             }
-            updateTrip()
             handler.postDelayed(this, 100L)
         }
     }
@@ -167,35 +144,28 @@ class DeviceSensorModel(private val app: Application) : AndroidViewModel(app), S
                 location.verticalAccuracyMeters.takeIf { location.hasVerticalAccuracy() },
                 location.speed.takeIf { location.hasSpeed() },
                 location.bearing.takeIf { location.hasBearing() },
-                location.elapsedRealtimeNanos
+                location.elapsedRealtimeNanos,
+                location.speedAccuracyMetersPerSecond.takeIf { location.hasSpeedAccuracy() },
+                location.time
             )
-            fix?.let { current ->
-                tripMetrics.accept(TripSample(
-                    current.elapsedNanos, current.speedMps?.toDouble(),
-                    current.horizontalAccuracyM?.toDouble(), current.altitudeM,
-                    current.verticalAccuracyM?.toDouble()
-                ))
-                updateTrip()
-            }
             fixAgeSeconds = 0
-            gpsStatus = "GPS fix received"
+            gpsStatus = "GPS Fix Received"
         }
 
         override fun onProviderEnabled(provider: String) {
             if (active && gpsRunning && provider == LocationManager.GPS_PROVIDER) {
-                gpsStatus = "Waiting for a satellite fix"
-                gnssStatus = if (gnssRegistered) "Waiting for satellite status" else "GNSS status unavailable"
+                gpsStatus = "Waiting For A Satellite Fix"
+                gnssStatus = if (gnssRegistered) "Waiting For Satellite Status" else "GNSS Status Unavailable"
             }
         }
 
         override fun onProviderDisabled(provider: String) {
             if (active && provider == LocationManager.GPS_PROVIDER) {
-                tripMetrics.breakSegment()
                 fix = null
                 fixAgeSeconds = null
                 satellites = null
                 usedSatellites = null
-                gnssStatus = "GPS provider disabled"
+                gnssStatus = "GPS Provider Disabled"
                 gpsStatus = "GPS is disabled; enable Location in Android settings"
             }
         }
@@ -206,7 +176,7 @@ class DeviceSensorModel(private val app: Application) : AndroidViewModel(app), S
             if (!active || !gnssRegistered) return
             satellites = status.satelliteCount
             usedSatellites = (0 until status.satelliteCount).count { status.usedInFix(it) }
-            gnssStatus = "Satellite status received"
+            gnssStatus = "Satellite Status Received"
         }
     }
 
@@ -292,21 +262,21 @@ class DeviceSensorModel(private val app: Application) : AndroidViewModel(app), S
         fixAgeSeconds = null
         satellites = null
         usedSatellites = null
-        gnssStatus = "Not started"
+        gnssStatus = "Not Started"
 
         val manager = locations
         if (manager == null || !gpsProviderPresent) {
-            gpsStatus = "No GPS provider on this device"
+            gpsStatus = "No GPS Provider On This Device"
             return
         }
         if (!precisePermission) {
-            gpsStatus = "Precise location permission required"
+            gpsStatus = "Precise Location Permission Required"
             return
         }
 
         try {
             gpsStatus = if (manager.isProviderEnabled(LocationManager.GPS_PROVIDER)) {
-                "Waiting for a satellite fix"
+                "Waiting For A Satellite Fix"
             } else {
                 "GPS is disabled; enable Location in Android settings"
             }
@@ -325,14 +295,13 @@ class DeviceSensorModel(private val app: Application) : AndroidViewModel(app), S
 
         try {
             gnssRegistered = manager.registerGnssStatusCallback(app.mainExecutor, gnssCallback)
-            gnssStatus = if (gnssRegistered) "Waiting for satellite status" else "GNSS status unavailable"
+            gnssStatus = if (gnssRegistered) "Waiting For Satellite Status" else "GNSS Status Unavailable"
         } catch (e: Exception) {
             gnssStatus = "Satellite status unavailable: ${e.message ?: e.javaClass.simpleName}"
         }
     }
 
     private fun stopGps() {
-        tripMetrics.breakSegment()
         if (gpsRunning) {
             gpsRunning = false
             runCatching { locations?.removeUpdates(locationListener) }

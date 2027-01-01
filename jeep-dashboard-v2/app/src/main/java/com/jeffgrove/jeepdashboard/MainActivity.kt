@@ -10,7 +10,6 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.activity.viewModels
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -40,17 +39,21 @@ import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 
 class MainActivity : ComponentActivity() {
-    private val model: BluetoothDashboardModel by viewModels()
-    private val sensorModel: DeviceSensorModel by viewModels()
+    private val runtime by lazy { DashboardRuntime.get(application) }
+    private val model get() = runtime.vehicle
+    private val sensorModel get() = runtime.sensors
 
     private val permissionLauncher =
         registerForActivityResult(ActivityResultContracts.RequestPermission()) {
             model.refreshDevices()
+            model.tryAutoConnect()
+            runtime.refreshServiceTypes()
         }
 
     private val locationPermissionLauncher =
         registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
             sensorModel.refreshGps()
+            runtime.refreshServiceTypes()
         }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -67,6 +70,7 @@ class MainActivity : ComponentActivity() {
                     activity = this@MainActivity,
                     vehicle = model,
                     sensors = sensorModel,
+                    runtime = runtime,
                     requestBluetooth = {
                         permissionLauncher.launch(Manifest.permission.BLUETOOTH_CONNECT)
                     },
@@ -81,21 +85,14 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    override fun onResume() {
-        super.onResume()
-        sensorModel.start()
-    }
-
-    override fun onPause() {
-        sensorModel.stop()
-        super.onPause()
+    override fun onStart() {
+        super.onStart()
+        runtime.enterActivity()
     }
 
     override fun onStop() {
+        runtime.leaveActivity(isChangingConfigurations)
         super.onStop()
-        // Retain a connection across rotation, but don't poll indefinitely in
-        // the background with the screen off or another app in the foreground.
-        if (!isChangingConfigurations) model.disconnect()
     }
 }
 
@@ -103,17 +100,43 @@ data class Reading(
     val value: String = "—",
     val detail: String = "",
     val valid: Boolean = false,
-    val numeric: Double? = null
+    val numeric: Double? = null,
+    val measuredAtMs: Long = 0L
 )
+
+fun Reading?.freshNumber(nowMs: Long, maxAgeMs: Long): Double? =
+    this?.takeIf { it.valid && nowMs - it.measuredAtMs in 0L..maxAgeMs }?.numeric?.takeIf { it.isFinite() }
 
 class BluetoothDashboardModel(application: Application) : AndroidViewModel(application) {
     private val bluetooth = ObdBluetooth(application)
     private val executor = Executors.newSingleThreadExecutor()
     private val mainHandler = Handler(Looper.getMainLooper())
     private val stopRequested = AtomicBoolean(false)
+    private val faultRequested = AtomicBoolean(false)
 
     @Volatile private var activeSession: ObdSession? = null
     private var cleared = false
+    private val connectionPrefs = application.getSharedPreferences("obd_connection", 0)
+    private var foreground = false
+    private var autoPaused = false
+
+    private val retryConnection = Runnable {
+        if (foreground && !autoPaused && !busy) {
+            retryCount++
+            refreshDevices()
+            tryAutoConnect()
+            if (!busy) scheduleAutoRetry()
+        }
+    }
+
+    var retryCount by mutableStateOf(0)
+        private set
+    var retryWaiting by mutableStateOf(false)
+        private set
+    var faultReading by mutableStateOf(false)
+        private set
+    var faultCodes by mutableStateOf<Map<String, List<String>?>?>(null)
+        private set
 
     var permissionGranted by mutableStateOf(false)
         private set
@@ -152,27 +175,78 @@ class BluetoothDashboardModel(application: Application) : AndroidViewModel(appli
 
         try {
             devices = bluetooth.pairedDevices()
-            selected = devices.firstOrNull { it.address == previousAddress }
-            status = if (devices.isEmpty()) {
-                "No paired devices. Pair the OBDLink in Android Bluetooth settings."
-            } else {
-                "Select your paired OBDLink adapter."
+            selected = ObdAdapterSelection.choose(
+                devices, previousAddress, connectionPrefs.getString("adapter_address", null)
+            )
+            status = when {
+                devices.isEmpty() -> "No paired devices. Pair the OBD adapter in Android Bluetooth settings."
+                selected != null -> "Selected: ${selected?.name}"
+                else -> "Select your paired OBD adapter."
             }
         } catch (e: Exception) {
             status = "Error: ${e.message ?: e.javaClass.simpleName}"
         }
     }
 
+    fun enterForeground() {
+        if (foreground) return
+        foreground = true
+        if (!busy) {
+            refreshDevices()
+            tryAutoConnect()
+            if (!busy) scheduleAutoRetry()
+        }
+    }
+
+    fun leaveForeground() {
+        foreground = false
+        retryWaiting = false
+        retryCount = 0
+        mainHandler.removeCallbacks(retryConnection)
+        stopConnection()
+    }
+
+    fun tryAutoConnect() {
+        if (!foreground || autoPaused || busy || !permissionGranted || selected == null) return
+        startConnection()
+    }
+
+    private fun scheduleAutoRetry() {
+        mainHandler.removeCallbacks(retryConnection)
+        retryWaiting = foreground && !autoPaused && !busy && permissionGranted &&
+            (selected != null || (devices.isEmpty() && connectionPrefs.contains("adapter_address")))
+        if (retryWaiting) {
+            status = "$status Retrying in 10 seconds."
+            mainHandler.postDelayed(retryConnection, 10_000L)
+        }
+    }
+
     fun select(device: PairedDevice) {
         if (busy) return
+        // Give a deliberate adapter choice priority over background retries.
+        autoPaused = true
+        retryWaiting = false
+        retryCount = 0
+        mainHandler.removeCallbacks(retryConnection)
         selected = device
         status = "Selected: ${device.name}"
     }
 
     fun connect() {
+        autoPaused = false
+        retryCount = 0
+        startConnection()
+    }
+
+    private fun startConnection() {
         val device = selected ?: return
         if (busy) return
+        mainHandler.removeCallbacks(retryConnection)
         stopRequested.set(false)
+        faultRequested.set(false)
+        faultReading = false
+        faultCodes = null
+        retryWaiting = false
         busy = true
         stopping = false
         connected = false
@@ -202,11 +276,10 @@ class BluetoothDashboardModel(application: Application) : AndroidViewModel(appli
                         else Reading(detail = "Not supported by PCM")
                     }
                     postLive {
-                        connected = true
                         readings = initial
-                        status = "Connected — polling vehicle data"
+                        status = "Waiting for valid vehicle data"
                     }
-                    poll(link, fields)
+                    poll(link, fields, device.address)
                 }
             } catch (e: Exception) {
                 if (!stopRequested.get()) {
@@ -221,57 +294,80 @@ class BluetoothDashboardModel(application: Application) : AndroidViewModel(appli
                     busy = false
                     stopping = false
                     connected = false
+                    faultReading = false
+                    faultRequested.set(false)
                     // Never display old measurements as live after a disconnect.
                     readings = emptyMap()
+                    scheduleAutoRetry()
                 }
             }
         }
     }
 
-    private fun poll(link: ObdSession, fields: List<LiveField>) {
+    fun requestFaultCodes() {
+        if (!connected || faultReading) return
+        faultReading = true
+        faultCodes = null
+        faultRequested.set(true)
+    }
+
+    private fun poll(link: ObdSession, fields: List<LiveField>, address: String) {
         val nextDue = mutableMapOf<LiveField, Long>()
         val rejected = mutableSetOf<LiveField>()
+        var lastValid = SystemClock.elapsedRealtime()
         while (!stopRequested.get()) {
             for (field in fields) {
                 if (stopRequested.get()) return
-                if (field in rejected) continue
-                if (SystemClock.elapsedRealtime() < (nextDue[field] ?: 0L)) continue
+                if (field in rejected || SystemClock.elapsedRealtime() < (nextDue[field] ?: 0L)) continue
 
-                val reply = if (field == LiveField.TRANSMISSION) {
-                    link.readTransmission()
-                } else {
-                    link.readStandard(field)
-                }
+                val reply = if (field.pid == null) link.readDid(field) else link.readStandard(field)
+                val now = SystemClock.elapsedRealtime()
                 var interval = field.intervalMs
-                val reading: Reading
-                if (field == LiveField.TRANSMISSION) {
-                    val result = ObdProtocol.transmission(reply)
+                val reading = if (field.pid == null) {
+                    val result = when (field) {
+                        LiveField.GEAR -> ObdProtocol.gear(reply)
+                        LiveField.OIL -> ObdProtocol.oil(reply)
+                        else -> ObdProtocol.transmission(reply)
+                    }
                     val raw = result.raw
-                    reading = when {
-                        raw != null -> Reading(field.format(raw), valid = true, numeric = field.numeric(raw))
+                    when {
+                        raw != null -> Reading(field.format(raw), valid = true, numeric = field.numeric(raw), measuredAtMs = now)
                         result.explicitlyRejected -> {
-                            // As in V1, stop sending an explicitly refused DID.
                             rejected.add(field)
-                            Reading(detail = "TCM rejected request: NRC %02X".format(result.negativeCode))
+                            Reading(detail = "ECU rejected request: NRC %02X".format(result.negativeCode))
                         }
                         else -> {
-                            interval = 30000
+                            interval = 10_000L
                             Reading(detail = replySummary(reply))
                         }
                     }
                 } else {
                     val data = ObdProtocol.standardData(reply, requireNotNull(field.pid), field.dataBytes)
-                    reading = if (data == null) {
-                        Reading(detail = replySummary(reply))
-                    } else {
-                        ObdProtocol.unsigned(data).let { raw ->
-                            Reading(field.format(raw), valid = true, numeric = field.numeric(raw))
-                        }
+                    if (data == null) Reading(detail = replySummary(reply))
+                    else ObdProtocol.unsigned(data).let { raw ->
+                        Reading(field.format(raw), valid = true, numeric = field.numeric(raw), measuredAtMs = now)
                     }
                 }
-                nextDue[field] = SystemClock.elapsedRealtime() + interval
-                postLive { readings = readings + (field to reading) }
+                nextDue[field] = now + interval
+                if (reading.valid) lastValid = now
+                postLive {
+                    readings = readings + (field to reading)
+                    if (reading.valid && !connected) {
+                        connected = true
+                        retryCount = 0
+                        connectionPrefs.edit().putString("adapter_address", address).apply()
+                        status = "Connected — polling vehicle data"
+                    }
+                }
+                if (now - lastValid > 8_000L) throw java.io.IOException("No valid vehicle data")
             }
+            if (faultRequested.getAndSet(false)) {
+                val codes = link.readFaultCodes()
+                postLive { faultCodes = codes; faultReading = false }
+                // A deliberate diagnostic read can delay live polling; the UI will expire old samples.
+                lastValid = SystemClock.elapsedRealtime()
+            }
+            if (SystemClock.elapsedRealtime() - lastValid > 8_000L) throw java.io.IOException("No valid vehicle data")
             Thread.sleep(50)
         }
     }
@@ -280,6 +376,14 @@ class BluetoothDashboardModel(application: Application) : AndroidViewModel(appli
         "No valid reply: " + reply.replace('\n', ' ').take(100)
 
     fun disconnect() {
+        autoPaused = true
+        retryWaiting = false
+        retryCount = 0
+        mainHandler.removeCallbacks(retryConnection)
+        stopConnection()
+    }
+
+    private fun stopConnection() {
         if (!busy || stopping) return
         stopping = true
         connected = false
@@ -312,7 +416,7 @@ class BluetoothDashboardModel(application: Application) : AndroidViewModel(appli
 }
 
 @Composable
-fun Dashboard(model: BluetoothDashboardModel, requestPermission: () -> Unit) {
+fun Dashboard(model: BluetoothDashboardModel, requestPermission: () -> Unit, now: Long) {
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -332,11 +436,11 @@ fun Dashboard(model: BluetoothDashboardModel, requestPermission: () -> Unit) {
         }
 
         if (!model.permissionGranted) {
-            DashboardButton("Allow Bluetooth access", onClick = requestPermission)
-        } else if (model.busy) {
-            DashboardButton("Disconnect", enabled = !model.stopping, onClick = model::disconnect)
+            DashboardButton("Allow Bluetooth Access", onClick = requestPermission)
+        } else if (model.busy || model.retryWaiting) {
+            DashboardButton(if (model.connected) "Disconnect" else "Cancel Connect", enabled = !model.stopping, onClick = model::disconnect)
         } else {
-            DashboardButton("Refresh paired devices", onClick = model::refreshDevices)
+            DashboardButton("Refresh Paired Devices", onClick = model::refreshDevices)
             model.devices.forEach { device ->
                 val prefix = if (device == model.selected) "Selected: " else ""
                 DashboardButton(
@@ -348,7 +452,9 @@ fun Dashboard(model: BluetoothDashboardModel, requestPermission: () -> Unit) {
         }
 
         LiveField.values().forEach { field ->
-            val reading = model.readings[field] ?: Reading()
+            val raw = model.readings[field] ?: Reading()
+            val reading = if (raw.valid && raw.freshNumber(now, field.intervalMs + 5000L) == null)
+                Reading(detail = "Data Stale") else raw
             Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Row(
                     modifier = Modifier

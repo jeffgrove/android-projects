@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
@@ -39,19 +40,25 @@ fun DeviceSensorScreen(
     val motion = model.motion
     val rotation = activity.display?.rotation ?: Surface.ROTATION_0
     BoxWithConstraints(
-        modifier = modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(12.dp)
+        modifier = modifier.fillMaxSize().padding(12.dp)
     ) {
         if (maxWidth >= 600.dp) {
-            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                Column(modifier = Modifier.weight(1f)) {
+            Row(
+                modifier = Modifier.fillMaxSize(),
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Column(modifier = Modifier.weight(1f).fillMaxHeight().verticalScroll(rememberScrollState())) {
                     GpsPanel(model, requestLocationPermission)
                 }
-                Column(modifier = Modifier.weight(1f)) {
+                Column(modifier = Modifier.weight(1f).fillMaxHeight().verticalScroll(rememberScrollState())) {
                     MotionPanel(model, motion, rotation)
                 }
             }
         } else {
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Column(
+                modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
                 GpsPanel(model, requestLocationPermission)
                 MotionPanel(model, motion, rotation)
             }
@@ -66,29 +73,29 @@ private fun GpsPanel(model: DeviceSensorModel, requestPermission: () -> Unit) {
         verticalArrangement = Arrangement.spacedBy(7.dp)
     ) {
         Text("Internal GPS", color = Color.White, fontSize = 23.sp)
-        SensorRow("GPS hardware advertised", if (model.gpsAdvertised) "Yes" else "No")
-        SensorRow("GPS provider", if (model.gpsProviderPresent) "Present" else "Absent")
+        SensorRow("GPS Hardware Advertised", if (model.gpsAdvertised) "Yes" else "No")
+        SensorRow("GPS Provider", if (model.gpsProviderPresent) "Present" else "Absent")
         Text(model.gpsStatus, fontSize = 16.sp,
             color = if (model.fix != null && (model.fixAgeSeconds ?: 6L) <= 5L) green else Color.LightGray)
         if (!model.precisePermission && model.gpsProviderPresent) {
-            SensorButton("Allow precise location", onClick = requestPermission)
+            SensorButton("Allow Precise Location", onClick = requestPermission)
         }
         val fix = model.fix
-        SensorRow("Satellites reported", model.satellites?.toString() ?: "—")
-        SensorRow("Satellites used in fix", model.usedSatellites?.toString() ?: "—")
+        SensorRow("Satellites Reported", model.satellites?.toString() ?: "—")
+        SensorRow("Satellites Used In Fix", model.usedSatellites?.toString() ?: "—")
         Text(model.gnssStatus, color = Color.LightGray, fontSize = 13.sp)
         SensorRow("Latitude", fix?.let { number("%.6f°", it.latitude) } ?: "—")
         SensorRow("Longitude", fix?.let { number("%.6f°", it.longitude) } ?: "—")
-        SensorRow("Horizontal accuracy", fix?.horizontalAccuracyM?.let {
+        SensorRow("Horizontal Accuracy", fix?.horizontalAccuracyM?.let {
             number("± %.1f m", it)
         } ?: "—")
         SensorRow("Altitude (WGS84)", fix?.altitudeM?.let { number("%.1f ft", it * 3.280839895) } ?: "—")
-        SensorRow("Vertical accuracy", fix?.verticalAccuracyM?.let {
+        SensorRow("Vertical Accuracy", fix?.verticalAccuracyM?.let {
             number("± %.1f m", it)
         } ?: "—")
-        SensorRow("Ground speed", fix?.speedMps?.let { number("%.1f mph", it * 2.236936292) } ?: "—")
-        SensorRow("Course over ground", fix?.bearingDegrees?.let { number("%.1f°", it) } ?: "—")
-        SensorRow("Fix age", model.fixAgeSeconds?.let { "${it}s" } ?: "—")
+        SensorRow("Ground Speed", fix?.speedMps?.let { number("%.1f mph", it * 2.236936292) } ?: "—")
+        SensorRow("Course Over Ground", fix?.bearingDegrees?.let { number("%.1f°", it) } ?: "—")
+        SensorRow("Fix Age", model.fixAgeSeconds?.let { "${it}s" } ?: "—")
     }
 }
 
@@ -97,65 +104,86 @@ private fun MotionPanel(model: DeviceSensorModel, motion: MotionReading, rotatio
     val gravity = motion.gravity
     val angles = gravity?.let { InclinationMath.angles(it, rotation, model.calibration) }
     Column(
-        modifier = Modifier.fillMaxWidth().background(panel).padding(12.dp),
-        verticalArrangement = Arrangement.spacedBy(7.dp)
+        modifier = Modifier.fillMaxWidth().background(panel).padding(10.dp),
+        verticalArrangement = Arrangement.spacedBy(5.dp)
     ) {
-        Text("Accelerometer / inclination", color = Color.White, fontSize = 23.sp)
+        Text("Motion Sensors", color = Color.White, fontSize = 21.sp)
         Text(
-            if (model.calibration != null) "Calibrated to mounting reference"
-            else "Uncalibrated — screen upright, facing driver",
-            color = Color.LightGray, fontSize = 14.sp
+            if (model.calibration != null) "Tablet inclination test — zero applied"
+            else "Tablet inclination test — uncalibrated",
+            color = Color.LightGray, fontSize = 13.sp
         )
-        Text(motion.gravitySource, color = Color.LightGray, fontSize = 14.sp)
+        Text(motion.gravitySource, color = Color.LightGray, fontSize = 12.sp)
         Row(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(10.dp)
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
             AngleValue("Pitch", angles?.pitch, "Positive: nose up", Modifier.weight(1f))
             AngleValue("Roll", angles?.roll, "Positive: right down", Modifier.weight(1f))
         }
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            SensorButton("Zero inclination", enabled = gravity != null,
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            SensorButton("Zero", enabled = gravity != null,
                 modifier = Modifier.weight(1f), onClick = model::zeroInclination)
-            SensorButton("Clear zero", enabled = model.calibration != null,
+            SensorButton("Clear Zero", enabled = model.calibration != null,
                 modifier = Modifier.weight(1f), onClick = model::clearCalibration)
         }
         if (model.calibrationNotice.isNotEmpty()) {
-            Text(model.calibrationNotice, color = Color.LightGray, fontSize = 14.sp)
+            Text(model.calibrationNotice, color = Color.LightGray, fontSize = 13.sp)
         }
-        Text("Device axes (natural orientation)", color = Color.White, fontSize = 17.sp)
-        Text("Accelerometer: ${model.accelerometerInfo}", color = Color.LightGray, fontSize = 13.sp)
-        VectorRows(motion.acceleration, "m/s²")
-        SensorRow("Acceleration magnitude", motion.acceleration?.let { number("%.3f m/s²", it.length()) } ?: "—")
-        Text("Android gravity sensor: ${model.gravityInfo}", color = Color.LightGray, fontSize = 13.sp)
-        VectorRows(motion.rawGravity, "m/s²")
-        Text("Gravity used for inclination", color = Color.LightGray, fontSize = 13.sp)
-        VectorRows(gravity, "m/s²")
-        Text("Gyroscope: ${model.gyroscopeInfo}", color = Color.LightGray, fontSize = 13.sp)
-        VectorRows(motion.gyro, "rad/s")
+
+        Text("Device Axes (Natural Orientation)", color = Color.White, fontSize = 16.sp)
+        Column(
+            modifier = Modifier.fillMaxWidth().background(Color.Black).padding(5.dp),
+            verticalArrangement = Arrangement.spacedBy(3.dp)
+        ) {
+            VectorTableRow("Sensor", listOf("X", "Y", "Z"), heading = true)
+            VectorTableRow("Accel\nm/s²", vectorValues(motion.acceleration))
+            VectorTableRow("Android Gravity\nm/s²", vectorValues(motion.rawGravity))
+            VectorTableRow("Gravity Used\nm/s²", vectorValues(gravity))
+            VectorTableRow("Gyroscope\nrad/s", vectorValues(motion.gyro))
+        }
+        SensorRow("Acceleration Magnitude", motion.acceleration?.let {
+            number("%.3f m/s²", it.length())
+        } ?: "—")
+        Text("Accelerometer: ${model.accelerometerInfo}", color = Color.LightGray, fontSize = 12.sp)
+        Text("Android Gravity: ${model.gravityInfo}", color = Color.LightGray, fontSize = 12.sp)
+        Text("Gyroscope: ${model.gyroscopeInfo}", color = Color.LightGray, fontSize = 12.sp)
     }
 }
 
 @Composable
 private fun AngleValue(label: String, value: Double?, detail: String, modifier: Modifier) {
     Column(
-        modifier = modifier.background(Color.Black).padding(10.dp),
-        verticalArrangement = Arrangement.spacedBy(2.dp)
+        modifier = modifier.background(Color.Black).padding(6.dp),
+        verticalArrangement = Arrangement.spacedBy(1.dp)
     ) {
-        Text(label, fontSize = 16.sp, color = Color.LightGray)
+        Text(label, fontSize = 14.sp, color = Color.LightGray)
         Text(
             value?.takeIf { it.isFinite() }?.let { number("%+.1f°", it) } ?: "—",
-            color = green, fontSize = 30.sp
+            color = green, fontSize = 25.sp
         )
-        Text(detail, color = Color.LightGray, fontSize = 12.sp)
+        Text(detail, color = Color.LightGray, fontSize = 11.sp)
     }
 }
 
+private fun vectorValues(vector: SensorVector?): List<String> =
+    if (vector == null) listOf("—", "—", "—")
+    else listOf(vector.x, vector.y, vector.z).map { number("%+.3f", it) }
+
 @Composable
-private fun VectorRows(vector: SensorVector?, unit: String) {
-    SensorRow("X", vector?.let { number("%+.3f %s", it.x, unit) } ?: "—")
-    SensorRow("Y", vector?.let { number("%+.3f %s", it.y, unit) } ?: "—")
-    SensorRow("Z", vector?.let { number("%+.3f %s", it.z, unit) } ?: "—")
+private fun VectorTableRow(label: String, values: List<String>, heading: Boolean = false) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(3.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(label, modifier = Modifier.weight(1.5f), color = Color.LightGray, fontSize = 12.sp)
+        values.forEach { value ->
+            Text(value, modifier = Modifier.weight(1f),
+                color = if (heading) Color.LightGray else Color.White,
+                fontSize = 12.sp, textAlign = TextAlign.End, maxLines = 1)
+        }
+    }
 }
 
 @Composable

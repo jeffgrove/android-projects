@@ -2,21 +2,23 @@ package com.jeffgrove.jeepdashboard
 
 import java.util.Locale
 
-/** Dashboard values; PID null denotes the V1 transmission-temperature DID. */
+/** Dashboard values; PID null denotes a verified V1 read-only DID. */
 enum class LiveField(
     val label: String,
     val pid: Int?,
     val dataBytes: Int,
     val intervalMs: Long
 ) {
+    SPEED("Vehicle Speed", 0x0D, 1, 1000),
     RPM("Engine RPM", 0x0C, 2, 1000),
-    SPEED("Vehicle speed", 0x0D, 1, 1000),
-    COOLANT("Coolant temperature", 0x05, 1, 2500),
-    INTAKE("Intake air temperature", 0x0F, 1, 2500),
-    LOAD("Engine load", 0x04, 1, 1000),
-    THROTTLE("Absolute throttle", 0x11, 1, 1000),
-    VOLTAGE("Control module voltage", 0x42, 2, 10000),
-    TRANSMISSION("Transmission temperature", null, 1, 5000);
+    GEAR("Gear", null, 1, 1000),
+    COOLANT("Coolant Temp", 0x05, 1, 2500),
+    INTAKE("Intake Air Temp", 0x0F, 1, 2500),
+    LOAD("Engine Load", 0x04, 1, 1000),
+    THROTTLE("Absolute Throttle", 0x11, 1, 1000),
+    VOLTAGE("Battery Voltage", 0x42, 2, 10000),
+    TRANSMISSION("Transmission Temp", null, 1, 5000),
+    OIL("Oil Pressure", null, 1, 1500);
 
     fun numeric(raw: Int): Double = when (this) {
         RPM -> raw / 4.0
@@ -24,9 +26,12 @@ enum class LiveField(
         COOLANT, INTAKE, TRANSMISSION -> raw * 1.8 - 40
         LOAD, THROTTLE -> raw * 100.0 / 255
         VOLTAGE -> raw / 1000.0
+        GEAR -> (raw and 0xF).toDouble()
+        OIL -> raw * 29.0 / 50.0
     }
 
     fun format(raw: Int): String {
+        if (this == GEAR) return gearLabel(raw and 0xF) ?: "—"
         val value = numeric(raw)
         val format = when (this) {
             RPM -> "%.0f rpm"
@@ -34,9 +39,19 @@ enum class LiveField(
             COOLANT, INTAKE, TRANSMISSION -> "%.0f °F"
             LOAD, THROTTLE -> "%.1f %%"
             VOLTAGE -> "%.2f V"
+            OIL -> "%.0f psi"
+            GEAR -> error("Gear is formatted separately")
         }
         return String.format(Locale.US, format, value)
     }
+}
+
+fun gearLabel(code: Int): String? = when (code) {
+    0 -> "N"
+    in 1..8 -> code.toString()
+    11 -> "R"
+    13 -> "P"
+    else -> null
 }
 
 data class TransmissionReply(val raw: Int? = null, val negativeCode: Int? = null) {
@@ -134,19 +149,43 @@ object ObdProtocol {
             .map { base + it }.toSet()
     }
 
-    /** V1: TCM DID 04FE, first byte - 40 °C; FF means invalid. */
-    fun transmission(reply: String): TransmissionReply {
+    /** V1 read-only DIDs, with replies validated against ECU and identifier. */
+    fun transmission(reply: String): TransmissionReply = did(reply, TCM, 0x04FE) {
+        it != 0xFF && it * 1.8 - 40 <= 350
+    }
+
+    fun gear(reply: String): TransmissionReply = did(reply, TCM, 0x5503) {
+        it != 0xFF && gearLabel(it and 0xF) != null
+    }
+
+    fun oil(reply: String): TransmissionReply = did(reply, PCM, 0x022A) { it != 0xFF }
+
+    private fun did(reply: String, ecu: Int, identifier: Int, valid: (Int) -> Boolean): TransmissionReply {
         var negative: Int? = null
-        for (p in payloads(reply, TCM)) {
+        for (p in payloads(reply, ecu)) {
             if (p.size >= 3 && p[0] == 0x7F && p[1] == 0x22) {
                 negative = p[2]
                 if (negative != 0x78) return TransmissionReply(negativeCode = negative)
             }
-            if (p.size >= 4 && p[0] == 0x62 && p[1] == 0x04 && p[2] == 0xFE) {
-                val raw = p[3]
-                return TransmissionReply(raw = raw.takeIf { it != 0xFF && it * 1.8 - 40 <= 350 })
+            if (p.size >= 4 && p[0] == 0x62 && p[1] == (identifier shr 8) && p[2] == (identifier and 0xFF)) {
+                return TransmissionReply(raw = p[3].takeIf(valid))
             }
         }
         return TransmissionReply(negativeCode = negative)
+    }
+
+    /** Mode 03/07, ISO 15765: count byte followed by two-byte DTCs. Null = no valid reply. */
+    fun faultCodes(reply: String, ecu: Int, mode: Int): List<String>? {
+        val p = payloads(reply, ecu).firstOrNull { it.size >= 2 && it[0] == mode + 0x40 } ?: return null
+        val count = p[1]
+        if (p.size != 2 + count * 2) return null
+        val codes = (0 until count).map { i ->
+            val a = p[2 + i * 2]
+            val b = p[3 + i * 2]
+            if (a == 0 && b == 0) return null
+            String.format(Locale.US, "%c%01X%01X%02X",
+                "PCBU"[a shr 6], (a shr 4) and 3, a and 15, b)
+        }
+        return codes.takeIf { it.distinct().size == it.size }
     }
 }
