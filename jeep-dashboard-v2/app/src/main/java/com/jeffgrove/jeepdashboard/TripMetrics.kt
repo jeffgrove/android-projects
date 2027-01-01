@@ -28,7 +28,10 @@ data class TripSample(
     val connected: Boolean,
     val altitudeM: Double? = null,
     val altitudeAccuracyM: Double? = null,
-    val fixElapsedMs: Long? = null
+    val fixElapsedMs: Long? = null,
+    // Set only for a valid calibrated vehicle-mounted IMU, never tablet attitude.
+    val pitchDeg: Double? = null,
+    val rollDeg: Double? = null
 ) {
     fun state(): MotionState = when {
         speedMps == null || !speedMps.isFinite() || speedMps < 0 -> MotionState.UNKNOWN
@@ -58,7 +61,11 @@ data class TripSnapshot(
     val durations: Map<MotionState, Long> = emptyMap(),
     val disconnectMs: Long = 0,
     val startUtcMs: Long = 0,
-    val endUtcMs: Long? = null
+    val endUtcMs: Long? = null,
+    val minPitchDeg: Double? = null,
+    val maxPitchDeg: Double? = null,
+    val minRollDeg: Double? = null,
+    val maxRollDeg: Double? = null
 ) {
     fun duration(state: MotionState): Long = durations[state] ?: 0
     val elapsedSeconds get() = elapsedMs / 1000
@@ -131,6 +138,10 @@ class TripMetrics {
     private var descent: Double? = null
     private var minimum: Double? = null
     private var maximum: Double? = null
+    private var minPitch: Double? = null
+    private var maxPitch: Double? = null
+    private var minRoll: Double? = null
+    private var maxRoll: Double? = null
     private var filtered: Double? = null
     private var anchor: Double? = null
     private var lastFix: Long? = null
@@ -156,6 +167,10 @@ class TripMetrics {
         descent = null
         minimum = null
         maximum = null
+        minPitch = null
+        maxPitch = null
+        minRoll = null
+        maxRoll = null
         filtered = null
         anchor = null
         lastFix = null
@@ -195,6 +210,14 @@ class TripMetrics {
         }
         if (sample.state() != MotionState.UNKNOWN && distance == null) distance = 0.0
         acceptAltitude(sample)
+        sample.pitchDeg?.takeIf { it.isFinite() }?.let { angle ->
+            minPitch = minPitch?.let { minOf(it, angle) } ?: angle
+            maxPitch = maxPitch?.let { maxOf(it, angle) } ?: angle
+        }
+        sample.rollDeg?.takeIf { it.isFinite() }?.let { angle ->
+            minRoll = minRoll?.let { minOf(it, angle) } ?: angle
+            maxRoll = maxRoll?.let { maxOf(it, angle) } ?: angle
+        }
         last = sample
         accountedUntil = sample.elapsedMs
     }
@@ -252,6 +275,6 @@ class TripMetrics {
         val unaccounted = end - accountedUntil
         if (unaccounted > 0) copy[MotionState.UNKNOWN] = (copy[MotionState.UNKNOWN] ?: 0) + unaccounted
         return TripSnapshot(true, !ended, false, end - start, distance, ascent, descent, minimum, maximum,
-            copy, disconnect, startUtc, endUtc)
+            copy, disconnect, startUtc, endUtc, minPitch, maxPitch, minRoll, maxRoll)
     }
 }

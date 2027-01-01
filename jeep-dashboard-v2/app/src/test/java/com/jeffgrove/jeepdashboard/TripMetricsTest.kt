@@ -112,4 +112,24 @@ class TripMetricsTest {
         assertNull(f.accept(6000, 6000, .2, 3.0, .3))
         assertEquals(0.0, f.accept(7000, 7000, .2, 3.0, .3)!!, 1e-9)
     }
+    @Test
+    fun inclinationExtremaOnlyUseAvailableCalibratedSamplesAndResetWithTrip() {
+        val trip = TripMetrics()
+        trip.start(0L, 0L)
+        trip.accept(sample(0))
+        assertNull(trip.snapshot(0).minPitchDeg)
+        assertNull(trip.snapshot(0).maxRollDeg)
+        trip.accept(sample(1).copy(pitchDeg = -8.6, rollDeg = 4.1))
+        trip.accept(sample(2).copy(pitchDeg = 12.3, rollDeg = -18.2))
+        trip.accept(sample(3).copy(pitchDeg = Double.NaN, rollDeg = null))
+        val result = trip.snapshot(3000L)
+        assertEquals(-8.6, result.minPitchDeg!!, 1e-9)
+        assertEquals(12.3, result.maxPitchDeg!!, 1e-9)
+        assertEquals(-18.2, result.minRollDeg!!, 1e-9)
+        assertEquals(4.1, result.maxRollDeg!!, 1e-9)
+        trip.start(4000L, 4000L)
+        assertNull(trip.snapshot(4000L).minPitchDeg)
+        assertNull(trip.snapshot(4000L).maxRollDeg)
+    }
+
 }

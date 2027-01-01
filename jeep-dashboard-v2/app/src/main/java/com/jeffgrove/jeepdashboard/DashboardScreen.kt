@@ -48,7 +48,7 @@ private val secondaryText = Color(0xFFA4B2BF)
 private val accent = Color(0xFF7DD4E2)
 private val available = Color(0xFF54C985)
 private val tileShape = RoundedCornerShape(10.dp)
-private val pages = listOf("Dashboard", "Trip", "Gauges", "Vehicle Data", "Device Sensors", "Fault Codes")
+private val pages = listOf("Dashboard", "Trip", "Gauges", "Vehicle Data", "Device Sensors", "Fault Codes", "Settings")
 
 private fun Modifier.instrumentTile(): Modifier =
     background(surface, tileShape).border(1.dp, border, tileShape)
@@ -104,6 +104,7 @@ fun DashboardShell(
                 "Vehicle Data", "Diagnostics" -> Dashboard(vehicle, requestBluetooth, now)
                 "Device Sensors" -> DeviceSensorScreen(activity, sensors, requestLocation)
                 "Fault Codes" -> FaultScreen(vehicle)
+                "Settings" -> DashboardSettings(runtime)
             }
         }
         if (page == "Dashboard") {
@@ -165,43 +166,50 @@ private fun MainInstruments(
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val wide = maxWidth >= 600.dp
         val valueSize = if (wide) 50 else 34
-        // Reserve the non-gauge rows and navigation controls first. The remaining
-        // rectangle determines the largest square that fits twice across and down.
-        // Short windows retain scrolling rather than reducing gauges to tiny tiles.
+        // The gauges use the entire available width. Short windows scroll
+        // instead of shrinking the dials until their labels are unreadable.
         val fontScale = LocalDensity.current.fontScale
-        val fitHeight = (if (wide) 698 else 642).dp + ((fontScale - 1f).coerceAtLeast(0f) * 240f).dp
+        val extra = (fontScale - 1f).coerceAtLeast(0f)
+        val fitHeight = (if (wide) 750 else 680).dp + (extra * 280f).dp
         val fitDashboard = maxHeight >= fitHeight
-        val shortWindowSide = minOf((maxWidth - 32.dp) / 2f, maxOf(156.dp, maxHeight * .55f))
-            .coerceAtLeast(1.dp)
+        val inclineHeight = (if (wide) 116 else 96).dp + (extra * 85f).dp
+        val shortWindowHeight = maxOf((if (wide) 180 else 152).dp + (extra * 70f).dp,
+            minOf((maxWidth - 32.dp) / 2f, maxHeight * .50f))
         val columnModifier = if (fitDashboard) Modifier.fillMaxSize()
             else Modifier.fillMaxSize().verticalScroll(rememberScrollState())
         Column(columnModifier.padding(horizontal = 12.dp, vertical = 3.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                InstrumentValue("Speed", speed?.let { fmt("%.1f", it) } ?: "—", "mph", valueSize, wide, Modifier.weight(1.2f))
-                InstrumentValue("Gear", gear ?: "—", "", valueSize, wide, Modifier.weight(.8f))
-                InstrumentValue("Altitude", fix?.altitudeM?.takeIf { it.isFinite() }?.let { fmt("%,.0f", it * 3.280839895) } ?: "—",
-                    "ft", if (wide) 44 else 29, wide, Modifier.weight(1.2f))
+            Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                InstrumentValue("Speed", speed?.let { fmt("%.1f", it) } ?: "—", "mph", valueSize, wide,
+                    Modifier.weight(1f).fillMaxHeight())
+                InstrumentValue("Gear", gear ?: "—", "", valueSize, wide, Modifier.weight(1f).fillMaxHeight())
+                InstrumentValue("Altitude", feet(fix?.altitudeM?.takeIf { it.isFinite() }),
+                    "ft", if (wide) 44 else 29, wide, Modifier.weight(1f).fillMaxHeight())
             }
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                InstrumentValue("Pitch", "—", "deg", if (wide) 34 else 26, wide, Modifier.weight(1f), attitude = true)
-                InstrumentValue("Roll", "—", "deg", if (wide) 34 else 26, wide, Modifier.weight(1f), attitude = true)
+            Row(Modifier.fillMaxWidth().height(inclineHeight), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                // Only a calibrated, fixed-to-vehicle IMU may supply these angles.
+                InclinationCard(runtime.inclineConfig.pitchSpec(), null, now, wide, Modifier.weight(1f).fillMaxHeight())
+                InclinationCard(runtime.inclineConfig.rollSpec(), null, now, wide, Modifier.weight(1f).fillMaxHeight())
+                InstrumentValue("Max Altitude", feet(runtime.trip.maxAltitudeM), "ft", if (wide) 40 else 27,
+                    wide, Modifier.weight(1f).fillMaxHeight(), attitude = true)
             }
-            val gridModifier = if (fitDashboard) Modifier.fillMaxWidth().weight(1f)
-                else Modifier.fillMaxWidth()
+            val gridModifier = if (fitDashboard) Modifier.fillMaxWidth().weight(1f) else Modifier.fillMaxWidth()
             BoxWithConstraints(gridModifier, contentAlignment = Alignment.Center) {
                 val gap = 8.dp
-                val side = if (fitDashboard) minOf((maxWidth - gap) / 2f, (maxHeight - gap) / 2f)
-                    .coerceAtLeast(1.dp) else shortWindowSide
-                Column(horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(gap)) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(gap)) {
-                        GaugeCard(GaugeSpec.COOLANT, vehicle.number(LiveField.COOLANT, now), rpm, wide, Modifier.size(side))
-                        GaugeCard(GaugeSpec.TRANSMISSION, vehicle.number(LiveField.TRANSMISSION, now), rpm, wide, Modifier.size(side))
+                val rowHeight = if (fitDashboard) minOf((maxWidth - gap) / 2f, (maxHeight - gap) / 2f)
+                    .coerceAtLeast(1.dp) else shortWindowHeight
+                Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(gap)) {
+                    Row(Modifier.fillMaxWidth().height(rowHeight), horizontalArrangement = Arrangement.spacedBy(gap)) {
+                        GaugeCard(GaugeSpec.COOLANT, vehicle.number(LiveField.COOLANT, now), rpm, now, wide,
+                            Modifier.weight(1f).fillMaxHeight())
+                        GaugeCard(GaugeSpec.TRANSMISSION, vehicle.number(LiveField.TRANSMISSION, now), rpm, now, wide,
+                            Modifier.weight(1f).fillMaxHeight())
                     }
-                    Row(horizontalArrangement = Arrangement.spacedBy(gap)) {
-                        GaugeCard(GaugeSpec.OIL, vehicle.number(LiveField.OIL, now), rpm, wide, Modifier.size(side))
-                        GaugeCard(GaugeSpec.VOLTAGE, vehicle.number(LiveField.VOLTAGE, now), rpm, wide, Modifier.size(side))
+                    Row(Modifier.fillMaxWidth().height(rowHeight), horizontalArrangement = Arrangement.spacedBy(gap)) {
+                        GaugeCard(GaugeSpec.OIL, vehicle.number(LiveField.OIL, now), rpm, now, wide,
+                            Modifier.weight(1f).fillMaxHeight())
+                        GaugeCard(GaugeSpec.VOLTAGE, vehicle.number(LiveField.VOLTAGE, now), rpm, now, wide,
+                            Modifier.weight(1f).fillMaxHeight())
                     }
                 }
             }
@@ -248,7 +256,7 @@ private fun InstrumentValue(label: String, value: String, unit: String, size: In
         .padding(horizontal = 4.dp, vertical = 4.dp),
         horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
         Text(parameterTitle(label, unit), color = primaryText, fontSize = (if (wide) 19 else 14).sp,
-            lineHeight = (if (wide) 22 else 18).sp, maxLines = 1)
+            lineHeight = (if (wide) 22 else 18).sp, maxLines = 2, textAlign = TextAlign.Center)
         Text(value, color = if (value.startsWith("—")) secondaryText else primaryText,
             fontSize = size.sp, lineHeight = (size * 1.1f).sp,
             fontWeight = FontWeight.SemiBold, maxLines = 1)
@@ -262,11 +270,78 @@ private fun zoneColor(zone: GaugeZone): Color = when (zone) {
     GaugeZone.CRITICAL -> Color(0xFFED5256)
 }
 
+/** All reference zones remain visible even while no calibrated sensor is available.
+ * No marker is drawn for an unknown reading. Leave the bottom 3 dp of the band clear.
+ */
 @Composable
-private fun GaugeCard(spec: GaugeSpec, value: Double?, rpm: Double?, wide: Boolean, modifier: Modifier) {
+private fun InclinationCard(spec: LinearGaugeSpec, value: Double?, now: Long, wide: Boolean, modifier: Modifier) {
+    val zone = spec.zone(value)
+    val numericSize = if (wide) 30f else 23f
+    val numberSize = numericSize * zone.enlargement
+    val color = when {
+        value == null || !value.isFinite() -> secondaryText
+        zone == GaugeZone.CAUTION || zone == GaugeZone.CRITICAL -> zoneColor(zone)
+        else -> primaryText
+    }
+    val visibleColor = if (zone.numberVisible(now)) color else color.copy(alpha = 0f)
+    val valueHeight = with(LocalDensity.current) { (numericSize * 1.15f * 1.15f).sp.toDp() }
+    Column(modifier.instrumentTile().padding(horizontal = 4.dp, vertical = 4.dp),
+        horizontalAlignment = Alignment.CenterHorizontally) {
+        Text(parameterTitle(spec.label, "deg"), color = primaryText, fontSize = (if (wide) 19 else 14).sp,
+            lineHeight = (if (wide) 22 else 18).sp, maxLines = 1)
+        Box(Modifier.height(valueHeight), contentAlignment = Alignment.Center) {
+            Text(value?.takeIf { it.isFinite() }?.let { fmt("%+.1f", it) } ?: "—",
+                color = visibleColor, fontSize = numberSize.sp, lineHeight = (numberSize * 1.05f).sp,
+                fontWeight = FontWeight.SemiBold, maxLines = 1)
+        }
+        Canvas(Modifier.fillMaxWidth().weight(1f).semantics {
+            contentDescription = "${spec.label} scale, minus ${spec.limit} to plus ${spec.limit} degrees"
+        }) {
+            val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                this.color = secondaryText.toArgb()
+                textSize = (if (wide) 11 else 10).sp.toPx()
+                textAlign = Paint.Align.CENTER
+            }
+            val inset = maxOf(5.dp.toPx(), paint.measureText("-${spec.limit}") / 2f + 1.dp.toPx())
+            val trackWidth = (size.width - 2 * inset).coerceAtLeast(1f)
+            fun x(v: Double): Float = inset + ((v.coerceIn(-spec.limit.toDouble(), spec.limit.toDouble()) +
+                spec.limit) / (2 * spec.limit) * trackWidth).toFloat()
+            val top = 5.dp.toPx()
+            val bandHeight = 10.dp.toPx()
+            for (band in spec.bands())
+                drawRect(zoneColor(band.zone), Offset(x(band.lower), top), Size(x(band.upper) - x(band.lower), bandHeight))
+            val ticksTop = top + bandHeight + 2.dp.toPx()
+            val labelY = (ticksTop + 8.dp.toPx() - paint.ascent()).coerceAtMost(size.height - paint.descent())
+            // Keep 2 degree ticks at all sizes. Omit intermediate numbers only
+            // when their text cannot fit without colliding at small widths.
+            val labelStep = if (trackWidth / (2 * spec.limit / 10f) >= paint.measureText("-40") + 2.dp.toPx()) 10 else 20
+            for (n in -spec.limit..spec.limit step 2) {
+                val major = n % 10 == 0
+                drawLine(if (major) primaryText else secondaryText, Offset(x(n.toDouble()), ticksTop),
+                    Offset(x(n.toDouble()), ticksTop + (if (major) 7 else 3).dp.toPx()),
+                    strokeWidth = if (major) 1.3.dp.toPx() else 1.dp.toPx())
+                val endClearance = (spec.limit - kotlin.math.abs(n)) * trackWidth / (2 * spec.limit)
+                val label = n == -spec.limit || n == spec.limit || n == 0 ||
+                    (n % labelStep == 0 && endClearance >= paint.measureText("-40") + 2.dp.toPx())
+                if (label) drawContext.canvas.nativeCanvas.drawText(n.toString(), x(n.toDouble()), labelY, paint)
+            }
+            if (value != null && value.isFinite()) {
+                val markerX = x(value)
+                val markerBottom = top + bandHeight - 3.dp.toPx()
+                drawRect(background, Offset(markerX - 4.dp.toPx(), 0f), Size(8.dp.toPx(), markerBottom))
+                drawRect(primaryText, Offset(markerX - 3.dp.toPx(), 1.dp.toPx()),
+                    Size(6.dp.toPx(), (markerBottom - 2.dp.toPx()).coerceAtLeast(1f)))
+            }
+        }
+    }
+}
+
+@Composable
+private fun GaugeCard(spec: GaugeSpec, value: Double?, rpm: Double?, now: Long, wide: Boolean, modifier: Modifier) {
     val zone = spec.zone(value, rpm)
     val numberColor = if (value == null) secondaryText else if (zone.enlargement > 1f) zoneColor(zone) else primaryText
     val numberSize = (if (wide) 34f else 27f) * zone.enlargement
+    val visibleColor = if (zone.numberVisible(now)) numberColor else numberColor.copy(alpha = 0f)
     Column(modifier.instrumentTile().padding(horizontal = 6.dp, vertical = 4.dp),
         horizontalAlignment = Alignment.CenterHorizontally) {
         Text(parameterTitle(spec.label, spec.unit), color = primaryText, fontSize = (if (wide) 19 else 14).sp,
@@ -274,8 +349,11 @@ private fun GaugeCard(spec: GaugeSpec, value: Double?, rpm: Double?, wide: Boole
         Canvas(Modifier.fillMaxWidth().weight(1f).semantics {
             contentDescription = "${spec.label} gauge, nominal ${spec.nominal} ${spec.unit}"
         }) {
-            val radius = minOf(size.width * .38f, size.height - 38.dp.toPx()).coerceAtLeast(1f)
-            val center = Offset(size.width / 2f, (size.height + radius) / 2f)
+            val labelSize = (if (wide) 14 else 12).sp.toPx()
+            val bottomInset = maxOf(12.dp.toPx(), labelSize * .65f + 2.dp.toPx())
+            val topInset = 10.dp.toPx() + labelSize * .65f + 2.dp.toPx()
+            val radius = minOf(size.width * .42f, size.height - topInset - bottomInset).coerceAtLeast(1f)
+            val center = Offset(size.width / 2f, (size.height - bottomInset).coerceAtLeast(radius))
             val arcOrigin = Offset(center.x - radius, center.y - radius)
             val arcSize = Size(radius * 2f, radius * 2f)
             fun at(angle: Double, distance: Float): Offset {
@@ -304,7 +382,7 @@ private fun GaugeCard(spec: GaugeSpec, value: Double?, rpm: Double?, wide: Boole
             }
             for (major in majors) {
                 tick(major, true)
-                val p = at(spec.angle(major), radius + 13.dp.toPx())
+                val p = at(spec.angle(major), radius + 10.dp.toPx())
                 val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                     color = (if (major == spec.nominal) primaryText else secondaryText).toArgb()
                     textSize = (if (wide) 14 else 12).sp.toPx()
@@ -331,10 +409,11 @@ private fun GaugeCard(spec: GaugeSpec, value: Double?, rpm: Double?, wide: Boole
             }
         }
         // Reserve room for the largest warning value so a warning never changes the tile geometry.
-        Row(Modifier.height(if (wide) 52.dp else 44.dp), horizontalArrangement = Arrangement.spacedBy(5.dp),
-            verticalAlignment = Alignment.CenterVertically) {
+        val valueHeight = with(LocalDensity.current) { ((if (wide) 34f else 27f) * 1.15f * 1.15f).sp.toDp() }
+        Row(Modifier.height(valueHeight), horizontalArrangement = Arrangement.spacedBy(5.dp),
+            verticalAlignment = Alignment.Top) {
             Text(value?.let { fmt(if (spec == GaugeSpec.VOLTAGE) "%.1f" else "%.0f", it) } ?: "—",
-                color = numberColor, fontSize = numberSize.sp, lineHeight = (numberSize * 1.05f).sp,
+                color = visibleColor, fontSize = numberSize.sp, lineHeight = (numberSize * 1.05f).sp,
                 fontWeight = FontWeight.SemiBold, maxLines = 1)
         }
     }
@@ -367,13 +446,14 @@ private fun TripSummary(trip: TripSnapshot, wide: Boolean) {
 
 @Composable
 private fun TripValue(parameter: ParameterValue, wide: Boolean, modifier: Modifier) {
-    Column(modifier.padding(horizontal = 3.dp, vertical = 1.dp), verticalArrangement = Arrangement.spacedBy(1.dp)) {
+    Column(modifier.padding(horizontal = 3.dp, vertical = 1.dp), verticalArrangement = Arrangement.spacedBy(1.dp),
+        horizontalAlignment = Alignment.CenterHorizontally) {
         Text(parameterTitle(parameter.label, parameter.unit), color = secondaryText, fontSize = (if (wide) 14 else 12).sp,
             lineHeight = (if (wide) 18 else 16).sp,
-            modifier = Modifier.heightIn(min = if (wide) 18.dp else 32.dp))
+            modifier = Modifier.fillMaxWidth().heightIn(min = if (wide) 18.dp else 32.dp), textAlign = TextAlign.Center)
         val baseSize = if (wide) 25 else 17
         Text(parameter.value, color = primaryText, fontSize = baseSize.sp, lineHeight = (baseSize * 1.1f).sp,
-            fontWeight = FontWeight.Medium, maxLines = 1)
+            fontWeight = FontWeight.Medium, maxLines = 1, modifier = Modifier.fillMaxWidth(), textAlign = TextAlign.Center)
     }
 }
 
@@ -409,6 +489,13 @@ private fun TripScreen(activity: ComponentActivity, runtime: DashboardRuntime) {
         ParameterValue("Min Elevation", "ft", feet(t.minAltitudeM)),
         ParameterValue("Max Elevation", "ft", feet(t.maxAltitudeM))
     )
+    fun angle(value: Double?): String = value?.takeIf { it.isFinite() }?.let { fmt("%.1f", it) } ?: "—"
+    val inclination = listOf(
+        ParameterValue("Min Pitch", "deg", angle(t.minPitchDeg)),
+        ParameterValue("Max Pitch", "deg", angle(t.maxPitchDeg)),
+        ParameterValue("Min Roll", "deg", angle(t.minRollDeg)),
+        ParameterValue("Max Roll", "deg", angle(t.maxRollDeg))
+    )
     val states = listOf(
         d("Moving Time", t.movingMs),
         d("Stop Time", t.stopMs),
@@ -431,12 +518,14 @@ private fun TripScreen(activity: ComponentActivity, runtime: DashboardRuntime) {
                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         TripSection("Trip Summary", summary)
                         TripSection("Elevation", altitude)
+                        TripSection("Inclination", inclination)
                     }
                     Column(Modifier.weight(1f)) { TripSection("Time Breakdown", states) }
                 }
             } else {
                 TripSection("Trip Summary", summary)
                 TripSection("Elevation", altitude)
+                TripSection("Inclination", inclination)
                 TripSection("Time Breakdown", states)
             }
             Text("ESS is estimated from zero speed, zero RPM, and actual neutral gear.",

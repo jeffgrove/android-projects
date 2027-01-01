@@ -11,6 +11,8 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.location.LocationManager
+import android.net.Uri
+import android.provider.DocumentsContract
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
@@ -39,6 +41,15 @@ class DashboardRuntime private constructor(private val app: Application) {
     private val gpsMotion = GpsMotionFilter()
     private val handler = Handler(Looper.getMainLooper())
     private val prefs = app.getSharedPreferences("trip_checkpoint", 0)
+    private val settingsPrefs = app.getSharedPreferences("dashboard_settings", 0)
+    var inclineConfig by mutableStateOf(loadInclineConfig())
+        private set
+    var backupFolder by mutableStateOf(settingsPrefs.getString("backup_folder", null)?.let(Uri::parse))
+        private set
+    var backupStatus by mutableStateOf(if (backupFolder == null) "SD Backup Not Configured" else "SD Backup Configured")
+        private set
+    private var sdMirror: SdTripMirror? = null
+    private var logGeneration = 0L
     private var visible = false
     private var writer: BufferedWriter? = null
     private var lastCheckpointMs = 0L
@@ -51,6 +62,68 @@ class DashboardRuntime private constructor(private val app: Application) {
     init {
         vehicle.readingListener = ::recordGaugeReading
     }
+
+    private fun loadInclineConfig(): InclinationConfig {
+        val defaults = InclinationConfig()
+        fun setting(key: String, fallback: Double) =
+            settingsPrefs.getString(key, null)?.toDoubleOrNull() ?: fallback
+        val saved = InclinationConfig(
+            setting("pitch_down_warning", defaults.pitchDownWarning),
+            setting("pitch_down_critical", defaults.pitchDownCritical),
+            setting("pitch_up_warning", defaults.pitchUpWarning),
+            setting("pitch_up_critical", defaults.pitchUpCritical),
+            setting("roll_warning", defaults.rollWarning),
+            setting("roll_critical", defaults.rollCritical)
+        )
+        return saved.takeIf { it.valid() } ?: defaults
+    }
+
+    fun saveInclineConfig(config: InclinationConfig): Boolean {
+        if (!config.valid()) return false
+        settingsPrefs.edit()
+            .putString("pitch_down_warning", config.pitchDownWarning.toString())
+            .putString("pitch_down_critical", config.pitchDownCritical.toString())
+            .putString("pitch_up_warning", config.pitchUpWarning.toString())
+            .putString("pitch_up_critical", config.pitchUpCritical.toString())
+            .putString("roll_warning", config.rollWarning.toString())
+            .putString("roll_critical", config.rollCritical.toString())
+            .apply()
+        inclineConfig = config
+        return true
+    }
+
+    fun configureBackupFolder(uri: Uri?) {
+        if (trip.running || startingTrip) return
+        val previous = backupFolder
+        if (uri == null) {
+            logGeneration++
+            settingsPrefs.edit().remove("backup_folder").apply()
+            backupFolder = null
+            backupStatus = "SD Backup Not Configured"
+            previous?.let {
+                runCatching { app.contentResolver.releasePersistableUriPermission(it,
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION) }
+            }
+            return
+        }
+        try {
+            val flags = Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+            app.contentResolver.takePersistableUriPermission(uri, flags)
+            logGeneration++
+            settingsPrefs.edit().putString("backup_folder", uri.toString()).apply()
+            backupFolder = uri
+            backupStatus = "SD Backup Configured"
+            if (previous != null && previous != uri)
+                runCatching { app.contentResolver.releasePersistableUriPermission(previous, flags) }
+        } catch (e: Exception) {
+            backupStatus = "Could Not Select Backup Folder: ${e.message}"
+        }
+    }
+
+    val backupFolderName: String?
+        get() = backupFolder?.let { uri ->
+            runCatching { DocumentsContract.getTreeDocumentId(uri) }.getOrNull() ?: uri.toString()
+        }
 
     private fun recordGaugeReading(field: LiveField, reading: Reading) {
         if (!trip.running || !reading.valid || reading.measuredAtMs < tripStartedElapsedMs) return
@@ -181,6 +254,8 @@ class DashboardRuntime private constructor(private val app: Application) {
         handler.removeCallbacks(ticker)
         runCatching { writer?.close() }.onFailure { tripNotice = "Trip Log Error: ${it.message}" }
         writer = null
+        sdMirror?.finish()
+        sdMirror = null
         saveCheckpoint(System.currentTimeMillis(), sync = true)
     }
 
@@ -210,19 +285,58 @@ class DashboardRuntime private constructor(private val app: Application) {
     }
 
     private fun openLog(utc: Long) {
+        val generation = ++logGeneration
+        var tree = backupFolder
+        val remoteNames = if (tree == null) emptySet() else try {
+            // Check collisions on both destinations before reserving a filename.
+            TripBackupFolder.namesForStart(app.contentResolver, requireNotNull(tree))
+                .map { it.lowercase(java.util.Locale.ROOT) }.toSet()
+        } catch (e: Exception) {
+            backupStatus = "SD Backup Unavailable: ${e.message}"
+            tripNotice = "SD Backup Unavailable; Recording Internally."
+            tree = null
+            emptySet()
+        }
         try {
             val directory = app.getExternalFilesDir("trips") ?: File(app.filesDir, "trips")
             check(directory.isDirectory || directory.mkdirs()) { "Trip Log Directory Unavailable" }
-            val file = File(directory, "trip_$utc.tsv")
+            val base = TripLogNames.base(utc)
+            // createNewFile is atomic and will not truncate existing logs.
+            val existing = remoteNames + directory.list().orEmpty().map { it.lowercase(java.util.Locale.ROOT) }
+            var index = 0
+            var file = File(directory, TripLogNames.candidate(base, index))
+            while (file.name.lowercase(java.util.Locale.ROOT) in existing || !file.createNewFile()) {
+                file = File(directory, TripLogNames.candidate(base, ++index))
+            }
             writer = file.bufferedWriter(Charsets.UTF_8)
-            writer?.let {
-                it.write("android_utc\tgps_utc\telapsed_s\tobd_speed_mph\tgps_speed_mph\ttrip_speed_mph\tspeed_source\tgear\trpm\tlatitude\tlongitude\taltitude_ft\tcoolant_f\ttransmission_f\toil_psi\tbattery_v\tobd_connected\tmotion_state\tdistance_mi\televation_gain_ft\televation_loss_ft\n")
-                it.flush()
+            val header = "android_utc\tgps_utc\telapsed_s\tobd_speed_mph\tgps_speed_mph\ttrip_speed_mph\tspeed_source\tgear\trpm\tlatitude\tlongitude\taltitude_ft\tcoolant_f\ttransmission_f\toil_psi\tbattery_v\tobd_connected\tmotion_state\tdistance_mi\televation_gain_ft\televation_loss_ft\n"
+            writer?.let { it.write(header); it.flush() }
+            if (tree != null) {
+                val chosen = file.name
+                backupStatus = "Opening SD Backup"
+                try {
+                    sdMirror = SdTripMirror(app.contentResolver, requireNotNull(tree), chosen) { message, failed ->
+                        handler.post {
+                            if (logGeneration == generation) {
+                                backupStatus = message
+                                if (failed && !tripNotice.startsWith("Trip Log Error"))
+                                    tripNotice = "$message; Internal Log Retained."
+                            }
+                        }
+                    }.also { it.append(header) }
+                } catch (e: Exception) {
+                    backupStatus = "SD Backup Failed: ${e.message}"
+                    tripNotice = "SD Backup Failed; Recording Internally."
+                    sdMirror?.finish()
+                    sdMirror = null
+                }
             }
         } catch (e: Exception) {
             tripNotice = "Trip Log Error: ${e.message}"
             runCatching { writer?.close() }
             writer = null
+            sdMirror?.finish()
+            sdMirror = null
         }
     }
 
@@ -239,13 +353,16 @@ class DashboardRuntime private constructor(private val app: Application) {
                 if (s.connected) 1 else 0, s.state().name, trip.distanceM?.div(1609.344),
                 trip.ascentM?.times(3.280839895), trip.descentM?.times(3.280839895)
             )
-            log.write(row.joinToString("\t") { it?.toString() ?: "" })
-            log.newLine()
+            val line = row.joinToString("\t") { it?.toString() ?: "" } + "\n"
+            log.write(line)
             log.flush()
+            sdMirror?.append(line)
         } catch (e: Exception) {
             tripNotice = "Trip Log Error: ${e.message}"
             runCatching { log.close() }
             writer = null
+            sdMirror?.finish()
+            sdMirror = null
         }
     }
 
@@ -261,6 +378,10 @@ class DashboardRuntime private constructor(private val app: Application) {
             put("descent", s.descentM)
             put("min", s.minAltitudeM)
             put("max", s.maxAltitudeM)
+            put("min_pitch", s.minPitchDeg)
+            put("max_pitch", s.maxPitchDeg)
+            put("min_roll", s.minRollDeg)
+            put("max_roll", s.maxRollDeg)
             put("disconnect", s.disconnectMs)
             put("start", s.startUtcMs)
             put("end", s.endUtcMs ?: wall)
@@ -301,7 +422,9 @@ class DashboardRuntime private constructor(private val app: Application) {
             minAltitudeM = number("min"), maxAltitudeM = number("max"),
             durations = MotionState.values().associateWith { state -> json.optLong(state.name) },
             disconnectMs = json.optLong("disconnect"), startUtcMs = json.optLong("start"),
-            endUtcMs = json.optLong("end").takeIf { it > 0 }
+            endUtcMs = json.optLong("end").takeIf { it > 0 },
+            minPitchDeg = number("min_pitch"), maxPitchDeg = number("max_pitch"),
+            minRollDeg = number("min_roll"), maxRollDeg = number("max_roll")
         )
     }.getOrDefault(TripSnapshot())
 }

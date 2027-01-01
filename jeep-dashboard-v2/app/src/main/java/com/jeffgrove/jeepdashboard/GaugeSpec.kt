@@ -1,7 +1,9 @@
 package com.jeffgrove.jeepdashboard
 
 enum class GaugeZone(val enlargement: Float) {
-    NEUTRAL(1f), NORMAL(1f), CAUTION(1.15f), CRITICAL(1.25f)
+    NEUTRAL(1f), NORMAL(1f), CAUTION(1.15f), CRITICAL(1.15f);
+
+    fun numberVisible(nowMs: Long): Boolean = this != CRITICAL || (nowMs / 500L) % 2L == 0L
 }
 
 data class GaugeBand(val lower: Double, val upper: Double, val zone: GaugeZone)
@@ -19,7 +21,7 @@ enum class GaugeSpec(
     VOLTAGE(LiveField.VOLTAGE, 10.0, 14.0, 16.0, 0.5);
 
     val label: String get() = this.field.label
-    val unit: String get() = this.field.unitf
+    val unit: String get() = this.field.unit
 
     fun angle(value: Double): Double = 90.0 * (value - nominal) / maxOf(nominal - minimum, maximum - nominal)
 
