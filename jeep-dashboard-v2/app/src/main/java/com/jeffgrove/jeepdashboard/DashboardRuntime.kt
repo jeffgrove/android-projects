@@ -71,6 +71,11 @@ class DashboardRuntime private constructor(private val app: Application) {
             settingsPrefs.edit().remove("backup_folder").remove("backup_enabled").apply()
         }
         vehicle.readingListener = ::recordGaugeReading
+        sensors.locationFixListener = { fix ->
+            if (fix == null) metrics.clearElevationHistory()
+            else metrics.observeElevationFix(fix.elapsedNanos / 1_000_000L,
+                SystemClock.elapsedRealtime(), fix.altitudeM, fix.verticalAccuracyM?.toDouble())
+        }
     }
 
     private fun loadInclineConfig(): InclinationConfig {
@@ -257,7 +262,7 @@ class DashboardRuntime private constructor(private val app: Application) {
         try {
             val directories = tripLogDirectories(app)
             val directory = directories.first()
-            val file = TripLogFiles.reserve(directory, TripLogNames.base(utc), directories)
+            val file = TripLogFiles.reserve(directory, TripLogNames.base(utc, version = BuildConfig.VERSION_NAME), directories)
             activeLogFile = file
             writer = file.bufferedWriter(Charsets.UTF_8)
             writer?.let { it.write(TripLogSchema.header); it.flush() }
@@ -284,8 +289,8 @@ class DashboardRuntime private constructor(private val app: Application) {
                 trip.ascentM?.times(3.280839895), trip.descentM?.times(3.280839895),
                 rawFix?.horizontalAccuracyM, rawFix?.verticalAccuracyM, rawFix?.speedAccuracyMps,
                 rawFix?.let { (s.elapsedMs - it.elapsedNanos / 1_000_000L).takeIf { age -> age >= 0L } },
-                s.outsideTempF, BuildConfig.VERSION_NAME
-            )
+                s.outsideTempF, live(LiveField.THROTTLE), live(LiveField.RELATIVE_THROTTLE)
+            ) + logOnlyFields.map { field -> if (s.connected) live(field) else null }
             val line = TripLogSchema.line(row)
             log.write(line)
             log.flush()

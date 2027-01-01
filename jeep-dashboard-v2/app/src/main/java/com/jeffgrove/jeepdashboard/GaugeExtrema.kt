@@ -3,7 +3,7 @@ package com.jeffgrove.jeepdashboard
 // Keep this list in the same order as the Gauge Details table.
 val gaugeDetailFields = listOf(
     LiveField.COOLANT, LiveField.TRANSMISSION, LiveField.OIL, LiveField.VOLTAGE,
-    LiveField.INTAKE, LiveField.OUTSIDE, LiveField.LOAD, LiveField.THROTTLE, LiveField.RPM, LiveField.GEAR
+    LiveField.INTAKE, LiveField.OUTSIDE, LiveField.LOAD, LiveField.THROTTLE, LiveField.RELATIVE_THROTTLE, LiveField.RPM, LiveField.GEAR
 )
 
 data class GaugeExtrema(val minimum: Double, val maximum: Double)

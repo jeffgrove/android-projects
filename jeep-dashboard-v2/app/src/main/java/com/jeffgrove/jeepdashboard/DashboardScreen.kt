@@ -51,7 +51,7 @@ private val accent = Color(0xFF7DD4E2)
 private val available = Color(0xFF54C985)
 private val gaugeBandThickness = 18.dp
 private val tileShape = RoundedCornerShape(10.dp)
-private val pages = listOf("Dashboard", "Trip", "Gauges", "FaultCodes", "Logs")
+private val pages = listOf("Dashboard", "Trip", "Data", "FaultCodes", "Logs")
 private val menuPages = listOf("Vehicle Data", "Sensors", "Settings")
 
 private fun Modifier.instrumentTile(): Modifier =
@@ -93,6 +93,7 @@ fun DashboardShell(
             "Diagnostics" -> "Vehicle Data"
             "Device Sensors" -> "Sensors"
             "Fault Codes" -> "FaultCodes"
+            "Gauges" -> "Data"
             else -> page
         }
     }
@@ -106,10 +107,10 @@ fun DashboardShell(
             }
             ConnectionIndicator(vehicle, now, openConnection)
             Text(clockAndOutsideTemp(localTime, vehicle.number(LiveField.OUTSIDE, now)),
-                Modifier.weight(1f).padding(start = 4.dp), color = primaryText, fontSize = 17.sp,
-                textAlign = TextAlign.Start)
+                Modifier.weight(1f).padding(end = 8.dp), color = primaryText, fontSize = 17.sp,
+                textAlign = TextAlign.End)
             Box {
-                SettingsGearButton { menuExpanded = true }
+                OverflowMenuButton { menuExpanded = true }
                 DropdownMenu(expanded = menuExpanded, onDismissRequest = { menuExpanded = false },
                     modifier = Modifier.background(surface)) {
                     menuPages.forEach { name ->
@@ -125,7 +126,7 @@ fun DashboardShell(
             when (page) {
                 "Dashboard" -> MainInstruments(vehicle, sensors, runtime, now)
                 "Trip" -> TripScreen(activity, runtime)
-                "Gauges" -> GaugeDetails(vehicle, runtime, now)
+                "Data", "Gauges" -> GaugeDetails(vehicle, runtime, now)
                 "Vehicle Data", "Diagnostics" -> Dashboard(vehicle, requestBluetooth, now)
                 "Sensors", "Device Sensors" -> DeviceSensorScreen(activity, sensors, requestLocation)
                 "FaultCodes", "Fault Codes" -> FaultScreen(vehicle)
@@ -138,7 +139,7 @@ fun DashboardShell(
             }
         }
         if (page == "Dashboard") {
-            DashboardControls(vehicle, runtime, requestBluetooth, openConnection)
+            DashboardControls(vehicle, runtime, requestBluetooth, openConnection) { page = "Trip" }
         }
         Row(Modifier.fillMaxWidth().background(surface).padding(horizontal = 4.dp, vertical = 3.dp),
             horizontalArrangement = Arrangement.spacedBy(2.dp)) {
@@ -161,21 +162,12 @@ fun DashboardShell(
 }
 
 @Composable
-private fun SettingsGearButton(onClick: () -> Unit) {
-    Box(Modifier.size(48.dp).clickable(onClick = onClick).semantics { contentDescription = "Settings Menu" },
+private fun OverflowMenuButton(onClick: () -> Unit) {
+    Box(Modifier.size(48.dp).clickable(onClick = onClick).semantics { contentDescription = "More Options" },
         contentAlignment = Alignment.Center) {
         Canvas(Modifier.size(24.dp)) {
-            val radius = size.minDimension / 2f
-            for (i in 0 until 8) {
-                val angle = Math.PI * i / 4
-                val x = cos(angle).toFloat()
-                val y = sin(angle).toFloat()
-                drawLine(primaryText, Offset(center.x + x * radius * .67f, center.y + y * radius * .67f),
-                    Offset(center.x + x * radius * .96f, center.y + y * radius * .96f),
-                    strokeWidth = radius * .33f)
-            }
-            drawCircle(primaryText, radius * .78f, style = Stroke(radius * .28f))
-            drawCircle(primaryText, radius * .28f, style = Stroke(radius * .12f))
+            for (i in -1..1) drawCircle(primaryText, radius = 2.dp.toPx(),
+                center = Offset(center.x, center.y + i * 7.dp.toPx()))
         }
     }
 }
@@ -235,7 +227,7 @@ private fun MainInstruments(
                 InstrumentValue("Gear", gear ?: "—", "", valueSize, wide, Modifier.weight(1f).fillMaxHeight())
                 InstrumentValue("Altitude", feet(fix?.altitudeM?.takeIf { it.isFinite() }),
                     "ft", if (wide) 44 else 29, wide, Modifier.weight(1f).fillMaxHeight(),
-                    secondaryValue = "Max: ${feet(runtime.trip.maxAltitudeM)}")
+                    secondaryValue = "Max: ${feet(runtime.trip.maxAltitudeM.takeIf { runtime.trip.running })}")
             }
             Row(Modifier.fillMaxWidth().height(inclineHeight), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 // Only a calibrated, fixed-to-vehicle IMU may supply these angles.
@@ -262,7 +254,7 @@ private fun MainInstruments(
                     }
                 }
             }
-            TripSummary(runtime.trip, wide)
+            TripSummary(runtime.trip.takeIf { it.running } ?: TripSnapshot(), wide)
             if (runtime.tripNotice.isNotBlank()) Text(runtime.tripNotice, color = secondaryText, fontSize = 14.sp)
         }
     }
@@ -271,7 +263,7 @@ private fun MainInstruments(
 @Composable
 private fun DashboardControls(
     vehicle: BluetoothDashboardModel, runtime: DashboardRuntime,
-    requestBluetooth: () -> Unit, openConnection: () -> Unit
+    requestBluetooth: () -> Unit, openConnection: () -> Unit, onTripEnded: () -> Unit
 ) {
     Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 2.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         Button(onClick = {
@@ -294,7 +286,7 @@ private fun DashboardControls(
                 else -> "Connect"
             })
         }
-        TripAction(runtime, Modifier.weight(1f), compact = true)
+        TripAction(runtime, Modifier.weight(1f), compact = true, onTripEnded = onTripEnded)
     }
 }
 
@@ -342,11 +334,6 @@ private fun InclinationCard(spec: LinearGaugeSpec, value: Double?, now: Long, wi
         horizontalAlignment = Alignment.CenterHorizontally) {
         Text(parameterTitle(spec.label, "deg"), color = primaryText, fontSize = (if (wide) 19 else 14).sp,
             lineHeight = (if (wide) 22 else 18).sp, maxLines = 1)
-        Box(Modifier.height(valueHeight), contentAlignment = Alignment.Center) {
-            Text(value?.takeIf { it.isFinite() }?.let { fmt("%+.1f", it) } ?: "—",
-                color = visibleColor, fontSize = numberSize.sp, lineHeight = (numberSize * 1.05f).sp,
-                fontWeight = FontWeight.SemiBold, maxLines = 1)
-        }
         Canvas(Modifier.fillMaxWidth().weight(1f).semantics {
             contentDescription = "${spec.label} scale, minus ${spec.limit} to plus ${spec.limit} degrees"
         }) {
@@ -385,6 +372,11 @@ private fun InclinationCard(spec: LinearGaugeSpec, value: Double?, now: Long, wi
                 drawRect(primaryText, Offset(markerX - 3.dp.toPx(), 1.dp.toPx()),
                     Size(6.dp.toPx(), (markerBottom - 2.dp.toPx()).coerceAtLeast(1f)))
             }
+        }
+        Box(Modifier.height(valueHeight), contentAlignment = Alignment.Center) {
+            Text(value?.takeIf { it.isFinite() }?.let { fmt("%+.1f", it) } ?: "—",
+                color = visibleColor, fontSize = numberSize.sp, lineHeight = (numberSize * 1.05f).sp,
+                fontWeight = FontWeight.SemiBold, maxLines = 1)
         }
     }
 }
@@ -488,13 +480,13 @@ private fun TripSummary(trip: TripSnapshot, wide: Boolean) {
         }
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             TripValue(ParameterValue("Distance", "mi", miles(trip.distanceM)), wide, Modifier.weight(1f))
-            TripValue(elapsedParameter("Trip Time", trip.elapsedMs.takeIf { trip.started }), wide, Modifier.weight(1f))
             TripValue(ParameterValue("Avg Moving Speed", "mph", movingMph(trip)), wide, Modifier.weight(1f))
+            TripValue(ParameterValue("Elevation Gain", "ft", feet(trip.ascentM)), wide, Modifier.weight(1f))
         }
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            TripValue(ParameterValue("Elevation Gain", "ft", feet(trip.ascentM)), wide, Modifier.weight(1f))
-            TripValue(ParameterValue("Elevation Loss", "ft", feet(trip.descentM)), wide, Modifier.weight(1f))
+            TripValue(elapsedParameter("Trip Time", trip.elapsedMs.takeIf { trip.started }), wide, Modifier.weight(1f))
             TripValue(elapsedParameter("Stop Time", trip.totalStopMs.takeIf { trip.started }), wide, Modifier.weight(1f))
+            TripValue(ParameterValue("Elevation Loss", "ft", feet(trip.descentM)), wide, Modifier.weight(1f))
         }
     }
 }
@@ -513,8 +505,14 @@ private fun TripValue(parameter: ParameterValue, wide: Boolean, modifier: Modifi
 }
 
 @Composable
-private fun TripAction(runtime: DashboardRuntime, modifier: Modifier = Modifier, compact: Boolean = false) {
-    Button(onClick = { if (runtime.trip.running) runtime.endTrip() else runtime.startTrip() },
+private fun TripAction(runtime: DashboardRuntime, modifier: Modifier = Modifier, compact: Boolean = false,
+                       onTripEnded: () -> Unit) {
+    Button(onClick = {
+        if (runtime.trip.running) {
+            runtime.endTrip()
+            if (!runtime.trip.running) onTripEnded()
+        } else runtime.startTrip()
+    },
         enabled = !runtime.startingTrip, modifier = if (compact) modifier.heightIn(min = 48.dp) else modifier,
         contentPadding = if (compact) PaddingValues(horizontal = 12.dp, vertical = 4.dp) else ButtonDefaults.ContentPadding,
         colors = ButtonDefaults.buttonColors(
@@ -654,7 +652,7 @@ private fun GaugeDetails(vehicle: BluetoothDashboardModel, runtime: DashboardRun
         val wide = maxWidth >= 600.dp
         Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 12.dp, vertical = 6.dp),
             verticalArrangement = Arrangement.spacedBy(0.dp)) {
-            Text("Gauge Details", color = primaryText, fontSize = 21.sp, fontWeight = FontWeight.Bold,
+            Text("Vehicle Data Summary", color = primaryText, fontSize = 21.sp, fontWeight = FontWeight.Bold,
                 modifier = Modifier.padding(bottom = 5.dp))
             Text(if (runtime.trip.running) "Min/Max: Current Trip" else if (runtime.trip.started) "Min/Max: Last Trip" else "Start Trip To Record Min/Max",
                 color = secondaryText, fontSize = 13.sp, modifier = Modifier.padding(bottom = 8.dp))

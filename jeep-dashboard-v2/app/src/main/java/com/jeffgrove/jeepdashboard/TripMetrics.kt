@@ -1,5 +1,6 @@
 package com.jeffgrove.jeepdashboard
 
+import java.util.ArrayDeque
 import kotlin.math.abs
 import kotlin.math.exp
 import kotlin.math.max
@@ -175,9 +176,52 @@ class GpsMotionFilter {
     }
 }
 
+/** Fifteen distinct, recent, quality GPS heights. This history is collected
+ * even when no trip is recording, and is never counted as trip gain or loss. */
+data class ElevationBaseline(val altitudeM: Double, val lastFixMs: Long)
+
+class RollingElevationBaseline {
+    companion object {
+        const val SAMPLE_COUNT = 15
+        private const val WINDOW_MS = 30_000L
+
+        fun valid(fixMs: Long?, nowMs: Long, altitudeM: Double?, accuracyM: Double?): Boolean =
+            fixMs != null && altitudeM != null && altitudeM.isFinite() &&
+                accuracyM != null && accuracyM.isFinite() && accuracyM in 0.0..15.0 &&
+                nowMs - fixMs in 0L..3500L
+    }
+
+    private data class Height(val fixMs: Long, val altitudeM: Double)
+    private val samples = ArrayDeque<Height>()
+
+    fun clear() = samples.clear()
+
+    fun observe(fixMs: Long?, nowMs: Long, altitudeM: Double?, accuracyM: Double?) {
+        if (!valid(fixMs, nowMs, altitudeM, accuracyM)) return
+        val timestamp = requireNotNull(fixMs)
+        val previous = samples.peekLast()
+        if (previous != null && timestamp <= previous.fixMs) return
+        while (samples.isNotEmpty() && timestamp - samples.first().fixMs > WINDOW_MS)
+            samples.removeFirst()
+        samples.addLast(Height(timestamp, requireNotNull(altitudeM)))
+        while (samples.size > SAMPLE_COUNT) samples.removeFirst()
+    }
+
+    fun baseline(nowMs: Long, notBeforeMs: Long = Long.MIN_VALUE): ElevationBaseline? {
+        val latest = samples.peekLast() ?: return null
+        if (nowMs - latest.fixMs !in 0L..3500L) return null
+        val recent = samples.filter { it.fixMs >= notBeforeMs && nowMs - it.fixMs in 0L..WINDOW_MS }
+        if (recent.size != SAMPLE_COUNT) return null
+        return ElevationBaseline(recent.map { it.altitudeM }.average(), latest.fixMs)
+    }
+}
+
 /** Monotonic time accounting. Missing/stale intervals are unknown, not stops.
  * Disconnect overlaps motion states; it is never subtracted from moving time. */
 class TripMetrics {
+    // The rolling GPS history survives trip resets, but never a GPS-session
+    // reset. The trip's elevation statistics themselves are cleared on Start.
+    private val elevationHistory = RollingElevationBaseline()
     private var startMs: Long? = null
     private var startUtc = 0L
     private var endUtc: Long? = null
@@ -209,6 +253,7 @@ class TripMetrics {
         startMs = nowMs
         startUtc = utcMs
         accountedUntil = nowMs
+        elevationHistory.baseline(nowMs)?.let(::initializeElevation)
     }
 
     fun reset() {
@@ -252,8 +297,10 @@ class TripMetrics {
         if (dt > 0) {
             if (previous == null || dt > 2500) {
                 add(MotionState.UNKNOWN, dt)
-                anchor = null
-                filtered = null
+                if (previous != null) {
+                    anchor = null
+                    filtered = null
+                }
             } else {
                 val oldState = previous.state()
                 val newState = sample.state()
@@ -300,27 +347,60 @@ class TripMetrics {
     private fun validOutsideTemp(sample: TripSample): Double? =
         sample.outsideTempF?.takeIf { sample.connected && it.isFinite() }
 
+    /** Called for every actual GPS fix, including before recording starts.
+     * The trip ticker also calls this as a fallback; repeated timestamps do
+     * not add samples or initialize a second time. */
+    fun observeElevationFix(fixMs: Long?, nowMs: Long, altitudeM: Double?, accuracyM: Double?) {
+        elevationHistory.observe(fixMs, nowMs, altitudeM, accuracyM)
+        val started = startMs ?: return
+        if (!ended && minimum == null) {
+            // With fewer than fifteen pre-trip samples, use the first fifteen
+            // valid fixes at or after starting the trip, not a partial average.
+            elevationHistory.baseline(nowMs, started)?.let(::initializeElevation)
+        }
+    }
+
+    fun clearElevationHistory() {
+        elevationHistory.clear()
+        anchor = null
+        filtered = null
+        lastFix = null
+    }
+
+    private fun initializeElevation(baseline: ElevationBaseline) {
+        minimum = baseline.altitudeM
+        maximum = baseline.altitudeM
+        ascent = 0.0
+        descent = 0.0
+        anchor = baseline.altitudeM
+        filtered = baseline.altitudeM
+        lastFix = baseline.lastFixMs
+    }
+
     private fun acceptAltitude(sample: TripSample) {
         val fix = sample.fixElapsedMs
         val altitude = sample.altitudeM
         val accuracy = sample.altitudeAccuracyM
-        if (fix == null || altitude == null || !altitude.isFinite() ||
-            accuracy == null || !accuracy.isFinite() || accuracy !in 0.0..15.0 ||
-            sample.elapsedMs - fix !in 0L..3500L) {
+        if (!RollingElevationBaseline.valid(fix, sample.elapsedMs, altitude, accuracy)) {
             anchor = null
             filtered = null
             lastFix = null
             return
         }
-        if (fix == lastFix) return
-        val dt = lastFix?.let { (fix - it) / 1000.0 }
+        val fixMs = requireNotNull(fix)
+        val height = requireNotNull(altitude)
+        val verticalAccuracy = requireNotNull(accuracy)
+        observeElevationFix(fixMs, sample.elapsedMs, height, verticalAccuracy)
+        // Suppress gain, loss and extrema until the full average is ready.
+        if (minimum == null || lastFix?.let { fixMs <= it } == true) return
+        val dt = lastFix?.let { (fixMs - it) / 1000.0 }
         if (dt == null || dt !in 0.0..5.0) {
             anchor = null
             filtered = null
         }
-        val smooth = filtered?.let { it + (1 - exp(-(dt ?: 1.0) / 3.0)) * (altitude - it) } ?: altitude
+        val smooth = filtered?.let { it + (1 - exp(-(dt ?: 1.0) / 3.0)) * (height - it) } ?: height
         filtered = smooth
-        lastFix = fix
+        lastFix = fixMs
         minimum = minimum?.let { minOf(it, smooth) } ?: smooth
         maximum = maximum?.let { maxOf(it, smooth) } ?: smooth
         if (ascent == null) ascent = 0.0
@@ -330,7 +410,7 @@ class TripMetrics {
             anchor = smooth
         } else {
             val delta = smooth - base
-            if (abs(delta) >= max(3.0, accuracy)) {
+            if (abs(delta) >= max(3.0, verticalAccuracy)) {
                 if (delta > 0) ascent = requireNotNull(ascent) + delta
                 else descent = requireNotNull(descent) - delta
                 anchor = smooth

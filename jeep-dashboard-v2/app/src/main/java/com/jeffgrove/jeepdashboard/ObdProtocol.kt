@@ -7,7 +7,8 @@ enum class LiveField(
     val label: String,
     val pid: Int?,
     val dataBytes: Int,
-    val intervalMs: Long
+    val intervalMs: Long,
+    val logOnlyColumn: String? = null
 ) {
     SPEED("Vehicle Speed", 0x0D, 1, 1000),
     RPM("Engine Speed", 0x0C, 2, 1000),
@@ -19,13 +20,46 @@ enum class LiveField(
     THROTTLE("Absolute Throttle", 0x11, 1, 1000),
     VOLTAGE("Battery Voltage", 0x42, 2, 10000),
     TRANSMISSION("Transmission Temp", null, 1, 5000),
-    OIL("Oil Pressure", null, 1, 1500);
+    OIL("Oil Pressure", null, 1, 1500),
+    RELATIVE_THROTTLE("Relative Throttle", 0x45, 1, 1000),
+
+    // Experimental standard PIDs. Log only until vehicle testing confirms
+    // which measurements are supported and useful. No new enhanced DIDs.
+    OIL_TEMP("Engine Oil Temp", 0x5C, 1, 30_000, "engine_oil_temp_f"),
+    FUEL_LEVEL("Fuel Level", 0x2F, 1, 30_000, "fuel_level_pct"),
+    FUEL_RATE("Fuel Rate", 0x5E, 2, 30_000, "fuel_rate_gal_per_hr"),
+    ENGINE_RUNTIME("Engine Runtime", 0x1F, 2, 30_000, "engine_runtime_s"),
+    ACCELERATOR_PEDAL("Relative Accelerator Pedal Position", 0x5A, 1, 30_000, "relative_accelerator_pedal_pct"),
+    ACTUAL_TORQUE("Actual Engine Torque", 0x62, 1, 30_000, "actual_engine_torque_pct"),
+    REQUESTED_TORQUE("Requested Engine Torque", 0x61, 1, 30_000, "requested_engine_torque_pct"),
+    REFERENCE_TORQUE("Reference Engine Torque", 0x63, 2, 30_000, "reference_engine_torque_lb_ft"),
+    BAROMETRIC_PRESSURE("Barometric Pressure", 0x33, 1, 30_000, "barometric_pressure_psi"),
+    MANIFOLD_PRESSURE("Intake Manifold Pressure", 0x0B, 1, 30_000, "intake_manifold_pressure_psi"),
+    IGNITION_TIMING("Ignition Timing Advance", 0x0E, 1, 30_000, "ignition_timing_advance_deg"),
+    FUEL_PRESSURE("Fuel Pressure", 0x0A, 1, 30_000, "fuel_pressure_psi"),
+    SHORT_FUEL_TRIM_1("Short-Term Fuel Trim Bank 1", 0x06, 1, 30_000, "short_term_fuel_trim_bank1_pct"),
+    SHORT_FUEL_TRIM_2("Short-Term Fuel Trim Bank 2", 0x08, 1, 30_000, "short_term_fuel_trim_bank2_pct"),
+    LONG_FUEL_TRIM_1("Long-Term Fuel Trim Bank 1", 0x07, 1, 30_000, "long_term_fuel_trim_bank1_pct"),
+    LONG_FUEL_TRIM_2("Long-Term Fuel Trim Bank 2", 0x09, 1, 30_000, "long_term_fuel_trim_bank2_pct"),
+    CATALYST_TEMP_1("Catalyst Temp Bank 1", 0x3C, 2, 30_000, "catalyst_temp_bank1_sensor1_f"),
+    CATALYST_TEMP_2("Catalyst Temp Bank 2", 0x3D, 2, 30_000, "catalyst_temp_bank2_sensor1_f");
+
+    val logOnly: Boolean get() = logOnlyColumn != null
 
     fun numeric(raw: Int): Double = when (this) {
         RPM -> raw / 4.0
         SPEED -> raw / 1.609344
-        COOLANT, INTAKE, OUTSIDE, TRANSMISSION -> raw * 1.8 - 40
-        LOAD, THROTTLE -> raw * 100.0 / 255
+        COOLANT, INTAKE, OUTSIDE, TRANSMISSION, OIL_TEMP -> raw * 1.8 - 40
+        LOAD, THROTTLE, RELATIVE_THROTTLE, FUEL_LEVEL, ACCELERATOR_PEDAL -> raw * 100.0 / 255
+        FUEL_RATE -> raw * 0.05 / 3.785411784 // liters/hour to US gallons/hour
+        ENGINE_RUNTIME -> raw.toDouble()
+        ACTUAL_TORQUE, REQUESTED_TORQUE -> raw - 125.0
+        REFERENCE_TORQUE -> raw * 0.737562149277 // N·m to lb-ft
+        BAROMETRIC_PRESSURE, MANIFOLD_PRESSURE -> raw * 0.14503773773 // kPa to psi
+        FUEL_PRESSURE -> raw * 3.0 * 0.14503773773
+        IGNITION_TIMING -> raw / 2.0 - 64
+        SHORT_FUEL_TRIM_1, SHORT_FUEL_TRIM_2, LONG_FUEL_TRIM_1, LONG_FUEL_TRIM_2 -> (raw - 128) * 100.0 / 128
+        CATALYST_TEMP_1, CATALYST_TEMP_2 -> raw * 0.18 - 40
         VOLTAGE -> raw / 1000.0
         GEAR -> (raw and 0xF).toDouble()
         OIL -> raw * 29.0 / 50.0
@@ -35,8 +69,15 @@ enum class LiveField(
         get() = when (this) {
             SPEED -> "mph"
             RPM -> "rpm"
-            COOLANT, INTAKE, OUTSIDE, TRANSMISSION -> "f"
-            LOAD, THROTTLE -> "%"
+            COOLANT, INTAKE, OUTSIDE, TRANSMISSION, OIL_TEMP, CATALYST_TEMP_1, CATALYST_TEMP_2 -> "f"
+            LOAD, THROTTLE, RELATIVE_THROTTLE, FUEL_LEVEL, ACCELERATOR_PEDAL,
+            ACTUAL_TORQUE, REQUESTED_TORQUE, SHORT_FUEL_TRIM_1, SHORT_FUEL_TRIM_2,
+            LONG_FUEL_TRIM_1, LONG_FUEL_TRIM_2 -> "%"
+            FUEL_RATE -> "gal/hr"
+            ENGINE_RUNTIME -> "s"
+            REFERENCE_TORQUE -> "lb-ft"
+            BAROMETRIC_PRESSURE, MANIFOLD_PRESSURE, FUEL_PRESSURE -> "psi"
+            IGNITION_TIMING -> "deg"
             VOLTAGE -> "v"
             OIL -> "psi"
             GEAR -> ""
@@ -46,8 +87,7 @@ enum class LiveField(
         if (value == null || !value.isFinite()) return "—"
         if (this == GEAR) return gearLabel(value.toInt()) ?: "—"
         val format = when (this) {
-            SPEED, LOAD, THROTTLE -> "%.1f"
-            VOLTAGE -> "%.2f"
+            SPEED, LOAD, THROTTLE, RELATIVE_THROTTLE, VOLTAGE -> "%.1f"
             else -> "%.0f"
         }
         return String.format(Locale.US, format, value)
@@ -55,6 +95,10 @@ enum class LiveField(
 
     fun format(raw: Int): String = formatNumber(numeric(raw))
 }
+
+// One shared, explicitly ordered list defines both log-only polling and the
+// appended TSV columns. Do not reorder when more fields are added.
+val logOnlyFields: List<LiveField> = LiveField.values().filter { it.logOnly }
 
 fun gearLabel(code: Int): String? = when (code) {
     0 -> "N"

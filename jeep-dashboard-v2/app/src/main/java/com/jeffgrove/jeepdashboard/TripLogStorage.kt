@@ -14,8 +14,9 @@ import java.util.zip.ZipOutputStream
 object TripLogNames {
     private val formatter = DateTimeFormatter.ofPattern("uuuu-MM-dd_HH-mm-ss", Locale.US)
 
-    fun base(utcMs: Long, zone: ZoneId = ZoneId.systemDefault()): String =
-        "trip_" + formatter.format(Instant.ofEpochMilli(utcMs).atZone(zone))
+    fun base(utcMs: Long, zone: ZoneId = ZoneId.systemDefault(), version: String? = null): String =
+        "trip_" + formatter.format(Instant.ofEpochMilli(utcMs).atZone(zone)) +
+            (version?.let { "_v" + it } ?: "")
 
     fun candidate(base: String, index: Int): String {
         require(index >= 0)
@@ -43,7 +44,8 @@ fun tripLogDirectories(context: Context): List<File> {
     return listOfNotNull(primary, privateDirectory).distinctBy { it.canonicalPath }
 }
 
-/** The original v2.14 columns retain their exact order. New diagnostics are appended. */
+/** Existing telemetry columns retain their names and relative order. The app
+ * version now belongs to the filename; new columns are appended. */
 object TripLogSchema {
     val columns = listOf(
         "android_utc", "gps_utc", "elapsed_s", "obd_speed_mph", "gps_speed_mph",
@@ -51,8 +53,8 @@ object TripLogSchema {
         "altitude_ft", "coolant_f", "transmission_f", "oil_psi", "battery_v",
         "obd_connected", "motion_state", "distance_mi", "elevation_gain_ft", "elevation_loss_ft",
         "gps_horizontal_accuracy_m", "gps_vertical_accuracy_m", "gps_speed_accuracy_mps",
-        "gps_fix_age_ms", "outside_temp_f", "app_version"
-    )
+        "gps_fix_age_ms", "outside_temp_f", "absolute_throttle_pct", "relative_throttle_pct"
+    ) + logOnlyFields.map { requireNotNull(it.logOnlyColumn) }
     val header: String get() = columns.joinToString("\t") + "\n"
 
     fun line(values: List<Any?>): String {

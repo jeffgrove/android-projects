@@ -61,19 +61,28 @@ class TripLogStorageTest {
 
     @Test
     fun appendedDiagnosticsKeepOriginalTsvOrderAndBlankValues() {
-        assertEquals(27, TripLogSchema.columns.size)
-        assertEquals("android_utc", TripLogSchema.columns.first())
-        assertEquals("elevation_loss_ft", TripLogSchema.columns[20])
-        assertEquals("gps_horizontal_accuracy_m", TripLogSchema.columns[21])
-        assertEquals("app_version", TripLogSchema.columns.last())
-        assertEquals(26, TripLogSchema.header.count { it == '\t' })
-        val values = MutableList<Any?>(27) { null }.apply {
+        val original = listOf(
+            "android_utc", "gps_utc", "elapsed_s", "obd_speed_mph", "gps_speed_mph",
+            "trip_speed_mph", "speed_source", "gear", "rpm", "latitude", "longitude",
+            "altitude_ft", "coolant_f", "transmission_f", "oil_psi", "battery_v",
+            "obd_connected", "motion_state", "distance_mi", "elevation_gain_ft", "elevation_loss_ft",
+            "gps_horizontal_accuracy_m", "gps_vertical_accuracy_m", "gps_speed_accuracy_mps",
+            "gps_fix_age_ms", "outside_temp_f"
+        )
+        val expected = original + listOf("absolute_throttle_pct", "relative_throttle_pct") +
+            logOnlyFields.map { requireNotNull(it.logOnlyColumn) }
+        assertEquals(expected, TripLogSchema.columns)
+        assertEquals(46, TripLogSchema.columns.size)
+        assertFalse("app_version" in TripLogSchema.columns)
+        assertEquals(45, TripLogSchema.header.count { it == '\t' })
+        val values = MutableList<Any?>(46) { null }.apply {
             this[0] = "2027-01-01T02:30:00Z"
-            this[26] = "2.15"
+            this[27] = 15.1234567
         }
         val row = TripLogSchema.line(values)
-        assertEquals(26, row.count { it == '\t' })
-        assertTrue(row.endsWith("2.15\n"))
+        assertEquals(45, row.count { it == '\t' })
+        assertTrue(row.endsWith("\t\n"))
+        assertTrue(row.contains("15.1234567"))
         assertTrue(runCatching { TripLogSchema.line(values.dropLast(1)) }.isFailure)
     }
 }

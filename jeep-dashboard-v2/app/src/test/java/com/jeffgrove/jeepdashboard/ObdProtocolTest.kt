@@ -54,7 +54,8 @@ class ObdProtocolTest {
         assertEquals("68", LiveField.INTAKE.format(60))
         assertEquals("100.0", LiveField.LOAD.format(255))
         assertEquals("0.0", LiveField.THROTTLE.format(0))
-        assertEquals("14.00", LiveField.VOLTAGE.format(14000))
+        assertEquals("14.0", LiveField.VOLTAGE.format(14000))
+        assertEquals("50.2", LiveField.RELATIVE_THROTTLE.format(128))
     }
 
     @Test
@@ -126,4 +127,45 @@ class ObdProtocolTest {
         assertEquals("%", LiveField.LOAD.unit)
         assertEquals("", LiveField.GEAR.unit)
     }
+    @Test
+    fun experimentalPidsUseStandardUnitsAndThirtySecondIntervals() {
+        assertEquals(0x45, LiveField.RELATIVE_THROTTLE.pid)
+        assertEquals(1000L, LiveField.RELATIVE_THROTTLE.intervalMs)
+        assertFalse(LiveField.RELATIVE_THROTTLE.logOnly)
+        assertEquals(18, logOnlyFields.size)
+        assertTrue(logOnlyFields.all { it.logOnly && it.intervalMs == 30_000L && it.pid != null })
+        assertEquals(logOnlyFields.size, logOnlyFields.map { it.pid }.distinct().size)
+        assertEquals(logOnlyFields.size, logOnlyFields.map { it.logOnlyColumn }.distinct().size)
+        assertEquals(212.0, LiveField.OIL_TEMP.numeric(140), 1e-9)
+        assertEquals(100.0, LiveField.FUEL_LEVEL.numeric(255), 1e-9)
+        assertEquals(1.0 / 3.785411784, LiveField.FUEL_RATE.numeric(20), 1e-9)
+        assertEquals(300.0, LiveField.ENGINE_RUNTIME.numeric(300), 1e-9)
+        assertEquals(100.0, LiveField.ACCELERATOR_PEDAL.numeric(255), 1e-9)
+        assertEquals(25.0, LiveField.ACTUAL_TORQUE.numeric(150), 1e-9)
+        assertEquals(-25.0, LiveField.REQUESTED_TORQUE.numeric(100), 1e-9)
+        assertEquals(737.562149277, LiveField.REFERENCE_TORQUE.numeric(1000), 1e-8)
+        assertEquals(14.503773773, LiveField.BAROMETRIC_PRESSURE.numeric(100), 1e-9)
+        assertEquals(7.2518868865, LiveField.MANIFOLD_PRESSURE.numeric(50), 1e-9)
+        assertEquals(43.511321319, LiveField.FUEL_PRESSURE.numeric(100), 1e-9)
+        assertEquals(12.0, LiveField.IGNITION_TIMING.numeric(152), 1e-9)
+        assertEquals(0.0, LiveField.SHORT_FUEL_TRIM_1.numeric(128), 1e-9)
+        assertEquals(-25.0, LiveField.SHORT_FUEL_TRIM_2.numeric(96), 1e-9)
+        assertEquals(25.0, LiveField.LONG_FUEL_TRIM_1.numeric(160), 1e-9)
+        assertEquals(-100.0, LiveField.LONG_FUEL_TRIM_2.numeric(0), 1e-9)
+        assertEquals(860.0, LiveField.CATALYST_TEMP_1.numeric(5000), 1e-9)
+        assertEquals(860.0, LiveField.CATALYST_TEMP_2.numeric(5000), 1e-9)
+    }
+
+    @Test
+    fun torqueDiscoveryBankAndTwoByteExperimentalReplies() {
+        assertEquals(setOf(0x61, 0x62, 0x63),
+            ObdProtocol.supportedPids("7E8 06 41 60 E0 00 00 00", 0x60))
+        val field = LiveField.FUEL_RATE
+        val data = ObdProtocol.standardData("7E8 04 41 5E 00 14", requireNotNull(field.pid), field.dataBytes)
+        assertEquals(listOf(0, 20), data)
+        assertEquals(1.0 / 3.785411784, field.numeric(ObdProtocol.unsigned(requireNotNull(data))), 1e-9)
+        assertNull(ObdProtocol.standardData("7E8 03 41 5E 14", 0x5E, 2))
+        assertNull(ObdProtocol.standardData("7E9 04 41 5E 00 14", 0x5E, 2))
+    }
+
 }

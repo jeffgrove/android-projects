@@ -325,15 +325,27 @@ class BluetoothDashboardModel(application: Application) : AndroidViewModel(appli
 
     private fun poll(link: ObdSession, fields: List<LiveField>, address: String) {
         val nextDue = mutableMapOf<LiveField, Long>()
+        // Keep the existing dashboard sweep first, and spread experimental
+        // requests over 30 seconds. At most one log-only request per sweep.
+        val regular = fields.filterNot { it.logOnly }
+        val experimental = fields.filter { it.logOnly }
+        val orderedFields = regular + experimental
+        val startedAt = SystemClock.elapsedRealtime()
+        experimental.forEachIndexed { index, field ->
+            nextDue[field] = startedAt + index * field.intervalMs / experimental.size
+        }
         val rejected = mutableSetOf<LiveField>()
         var lastValid = SystemClock.elapsedRealtime()
         var hasLiveReading = false
         var nextFaultCheck = 0L
         while (!stopRequested.get()) {
-            for (field in fields) {
+            var experimentalPolled = false
+            for (field in orderedFields) {
                 if (stopRequested.get()) return
+                if (field.logOnly && experimentalPolled) continue
                 if (field in rejected || SystemClock.elapsedRealtime() < (nextDue[field] ?: 0L)) continue
 
+                if (field.logOnly) experimentalPolled = true
                 val reply = if (field.pid == null) link.readDid(field) else link.readStandard(field)
                 val now = SystemClock.elapsedRealtime()
                 var interval = field.intervalMs
@@ -363,13 +375,13 @@ class BluetoothDashboardModel(application: Application) : AndroidViewModel(appli
                     }
                 }
                 nextDue[field] = now + interval
-                if (reading.valid) {
+                if (reading.valid && !field.logOnly) {
                     lastValid = now
                     hasLiveReading = true
                 }
                 postLive {
                     readings = readings + (field to reading)
-                    if (reading.valid && !connected) {
+                    if (reading.valid && !field.logOnly && !connected) {
                         connected = true
                         retryCount = 0
                         connectionPrefs.edit().putString("adapter_address", address).apply()
@@ -479,7 +491,7 @@ fun Dashboard(model: BluetoothDashboardModel, requestPermission: () -> Unit, now
             DashboardButton("Connect", enabled = model.selected != null, onClick = model::connect)
         }
 
-        LiveField.values().forEach { field ->
+        LiveField.values().filterNot { it.logOnly }.forEach { field ->
             val raw = model.readings[field] ?: Reading()
             val reading = if (raw.valid && raw.freshUiNumber(now, field.intervalMs + 5000L) == null)
                 Reading(detail = "Data Stale") else raw

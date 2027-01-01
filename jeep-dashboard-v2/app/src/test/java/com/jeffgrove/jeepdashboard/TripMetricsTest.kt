@@ -91,16 +91,17 @@ class TripMetricsTest {
         val s = trip.snapshot(30000)
         assertEquals(0.0, s.ascentM!!, 1e-9)
         assertEquals(0.0, s.descentM!!, 1e-9)
-        assertEquals(100.0, s.minAltitudeM!!, 1e-9)
+        assertEquals(107.0, s.minAltitudeM!!, 1e-9)
     }
 
     @Test
     fun climbingAndDescendingAccumulateIndependently() {
         val trip = TripMetrics()
-        trip.start(0, 0)
-        for (t in 0L..30L) trip.accept(sample(t, altitude = 100.0 + t * 2))
-        for (t in 31L..60L) trip.accept(sample(t, altitude = 160.0 - (t - 30) * 2))
-        val s = trip.snapshot(60000)
+        for (t in 0L..14L) trip.observeElevationFix(t * 1000, t * 1000, 100.0, 3.0)
+        trip.start(15000, 0)
+        for (t in 15L..45L) trip.accept(sample(t, altitude = 100.0 + (t - 15) * 2))
+        for (t in 46L..75L) trip.accept(sample(t, altitude = 160.0 - (t - 45) * 2))
+        val s = trip.snapshot(75000)
         assertTrue(s.ascentM!! > 45.0)
         assertTrue(s.descentM!! > 45.0)
         assertEquals(120.0, s.distanceM!!, 1e-9)
@@ -256,6 +257,80 @@ class TripMetricsTest {
         trip.start(12000, 12000)
         assertNull(trip.snapshot(12000).minOutsideTempF)
         assertNull(trip.snapshot(12000).avgOutsideTempF)
+    }
+
+
+    @Test
+    fun rollingElevationBaselineUsesFifteenDistinctFreshQualityFixes() {
+        val history = RollingElevationBaseline()
+        for (t in 0L..13L) {
+            history.observe(t * 1000, t * 1000, 100.0 + t, 3.0)
+            history.observe(t * 1000, t * 1000 + 50, 999.0, 3.0) // duplicate
+        }
+        assertNull(history.baseline(13000))
+        history.observe(14000, 14000, 999.0, 20.0) // poor vertical accuracy
+        assertNull(history.baseline(14000))
+        history.observe(15000, 15000, 114.0, 3.0)
+        assertEquals(107.0, history.baseline(15000)!!.altitudeM, 1e-9)
+        history.observe(16000, 16000, 115.0, 3.0)
+        assertEquals(108.0, history.baseline(16000)!!.altitudeM, 1e-9)
+        assertNull(history.baseline(20000)) // latest fix is stale
+        history.observe(45000, 45000, 300.0, 3.0)
+        assertNull(history.baseline(45000)) // no mixing distant-in-time starts
+        history.clear()
+        assertNull(history.baseline(45000))
+    }
+
+    @Test
+    fun fullPreTripHistoryInitializesWithoutCountingSampleDriftAsGainOrLoss() {
+        val trip = TripMetrics()
+        for (t in 0L..14L) {
+            trip.observeElevationFix(t * 1000, t * 1000, 100.0 + t, 3.0)
+        }
+        trip.start(15000, 15000)
+        val initial = trip.snapshot(15000)
+        assertEquals(107.0, initial.minAltitudeM!!, 1e-9)
+        assertEquals(107.0, initial.maxAltitudeM!!, 1e-9)
+        assertEquals(0.0, initial.ascentM!!, 1e-9)
+        assertEquals(0.0, initial.descentM!!, 1e-9)
+        trip.accept(sample(15, altitude = 107.0))
+        assertEquals(0.0, trip.snapshot(15000).descentM!!, 1e-9)
+        trip.end(15000, 15000)
+        trip.observeElevationFix(16000, 16000, 300.0, 3.0)
+        assertEquals(107.0, trip.snapshot(16000).minAltitudeM!!, 1e-9)
+    }
+
+    @Test
+    fun incompletePreTripHistoryWaitsForFifteenPostStartSamples() {
+        val trip = TripMetrics()
+        for (t in 0L..9L) trip.observeElevationFix(t * 1000, t * 1000, 500.0, 3.0)
+        trip.start(10000, 10000)
+        for (t in 10L..23L) {
+            trip.observeElevationFix(t * 1000, t * 1000, 100.0, 3.0)
+            trip.accept(sample(t, altitude = 100.0))
+            val snapshot = trip.snapshot(t * 1000)
+            assertNull(snapshot.minAltitudeM)
+            assertNull(snapshot.maxAltitudeM)
+            assertNull(snapshot.ascentM)
+            assertNull(snapshot.descentM)
+        }
+        trip.observeElevationFix(24000, 24000, 100.0, 3.0)
+        trip.accept(sample(24, altitude = 100.0))
+        val initialized = trip.snapshot(24000)
+        assertEquals(100.0, initialized.minAltitudeM!!, 1e-9)
+        assertEquals(100.0, initialized.maxAltitudeM!!, 1e-9)
+        assertEquals(0.0, initialized.ascentM!!, 1e-9)
+        assertEquals(0.0, initialized.descentM!!, 1e-9)
+        assertEquals(28.0, initialized.distanceM!!, 1e-9)
+    }
+
+    @Test
+    fun gpsSessionResetDiscardsOldStartBaseline() {
+        val trip = TripMetrics()
+        for (t in 0L..14L) trip.observeElevationFix(t * 1000, t * 1000, 100.0, 3.0)
+        trip.clearElevationHistory()
+        trip.start(15000, 15000)
+        assertNull(trip.snapshot(15000).minAltitudeM)
     }
 
 }

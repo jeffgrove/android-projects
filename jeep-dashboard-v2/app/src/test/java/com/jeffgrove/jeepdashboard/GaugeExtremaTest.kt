@@ -58,4 +58,14 @@ class GaugeExtremaTest {
             accumulateGaugeExtrema(LiveField.TRANSMISSION, range, 150.0, 800.0))
     }
 
+
+    @Test
+    fun bothThrottlePositionsHaveIndependentExtrema() {
+        assertTrue(LiveField.THROTTLE in gaugeDetailFields)
+        assertTrue(LiveField.RELATIVE_THROTTLE in gaugeDetailFields)
+        assertEquals(GaugeExtrema(5.0, 5.0),
+            accumulateGaugeExtrema(LiveField.RELATIVE_THROTTLE, null, 5.0, 800.0))
+        assertNull(accumulateGaugeExtrema(LiveField.FUEL_RATE, null, 1.0, 800.0))
+    }
+
 }

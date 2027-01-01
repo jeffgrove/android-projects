@@ -74,6 +74,10 @@ class DeviceSensorModel(private val app: Application) : AndroidViewModel(app), S
         private set
     var fix by mutableStateOf<GpsFix?>(null)
         private set
+    // Delivered only for actual GPS callbacks, so the baseline collects
+    // each distinct fix even when recording has not started.
+    internal var locationFixListener: ((GpsFix?) -> Unit)? = null
+
     var fixAgeSeconds by mutableStateOf<Long?>(null)
         private set
     var satellites by mutableStateOf<Int?>(null)
@@ -149,6 +153,7 @@ class DeviceSensorModel(private val app: Application) : AndroidViewModel(app), S
                 location.speedAccuracyMetersPerSecond.takeIf { location.hasSpeedAccuracy() },
                 location.time
             )
+            locationFixListener?.invoke(fix)
             fixAgeSeconds = 0
             gpsStatus = "GPS Fix Received"
         }
@@ -163,6 +168,7 @@ class DeviceSensorModel(private val app: Application) : AndroidViewModel(app), S
         override fun onProviderDisabled(provider: String) {
             if (active && provider == LocationManager.GPS_PROVIDER) {
                 fix = null
+                locationFixListener?.invoke(null)
                 fixAgeSeconds = null
                 satellites = null
                 usedSatellites = null
@@ -260,6 +266,7 @@ class DeviceSensorModel(private val app: Application) : AndroidViewModel(app), S
         if (!active) return
         stopGps()
         fix = null
+        locationFixListener?.invoke(null)
         fixAgeSeconds = null
         satellites = null
         usedSatellites = null
@@ -328,6 +335,7 @@ class DeviceSensorModel(private val app: Application) : AndroidViewModel(app), S
         gyroTime = 0
         motion = MotionReading()
         fix = null
+        locationFixListener?.invoke(null)
         fixAgeSeconds = null
         satellites = null
         usedSatellites = null

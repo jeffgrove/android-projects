@@ -132,10 +132,15 @@ class ObdSession(private val socket: BluetoothSocket) : Closeable {
     fun discoverSupportedPids(): Set<Int> {
         val supported = mutableSetOf<Int>()
         // Stop at the first bitmap that does not advertise the next bank.
-        for (base in listOf(0x00, 0x20, 0x40)) {
+        for (base in listOf(0x00, 0x20, 0x40, 0x60)) {
             val reply = command(String.format(Locale.US, "01%02X", base), 20)
             val bank = ObdProtocol.supportedPids(reply, base)
-                ?: throw IOException("PID discovery %02X failed: %s".format(base, reply))
+            if (bank == null) {
+                // The new torque bank is optional. A negative or missing ECU
+                // reply must not discard otherwise known dashboard PIDs.
+                if (base == 0x60) break
+                throw IOException("PID discovery %02X failed: %s".format(base, reply))
+            }
             supported.addAll(bank)
             if (base + 32 !in bank) break
         }
