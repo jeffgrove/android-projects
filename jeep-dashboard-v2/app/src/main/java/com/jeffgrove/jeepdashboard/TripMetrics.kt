@@ -53,7 +53,8 @@ data class TripSample(
     // Jeep ABS low-speed estimate; never tablet attitude.
     val pitchDeg: Double? = null,
     val rollDeg: Double? = null,
-    val outsideTempF: Double? = null
+    val outsideTempF: Double? = null,
+    val transmissionTempF: Double? = null
 ) {
     fun state(): MotionState = when {
         speedMps == null || !speedMps.isFinite() || speedMps < 0 -> MotionState.UNKNOWN
@@ -92,7 +93,14 @@ data class TripSnapshot(
     val movingGearMs: Map<MovingGear, Long> = emptyMap(),
     val minOutsideTempF: Double? = null,
     val maxOutsideTempF: Double? = null,
-    val avgOutsideTempF: Double? = null
+    val avgOutsideTempF: Double? = null,
+    val maxSpeedMps: Double? = null,
+    val avgAltitudeDistanceM: Double? = null,
+    val avgAltitudeTimeM: Double? = null,
+    val minTransmissionTempF: Double? = null,
+    val maxTransmissionTempF: Double? = null,
+    val avgTransmissionTempF: Double? = null,
+    val engineRunningMs: Long? = null
 ) {
     fun duration(state: MotionState): Long = durations[state] ?: 0
     val elapsedSeconds get() = elapsedMs / 1000
@@ -121,6 +129,7 @@ data class TripSnapshot(
         return seconds.mapValues { it.value * 1000L }
     }
 
+    val maxSpeedMph: Double? get() = maxSpeedMps?.times(2.236936292)
     val avgMovingMph: Double? get() = distanceM?.takeIf { movingMs > 0 }?.let { it / (movingMs / 1000.0) * 2.236936292 }
 }
 
@@ -234,6 +243,17 @@ class TripMetrics {
     private var maxOutsideTemp: Double? = null
     private var outsideTempIntegral = 0.0
     private var outsideTempDuration = 0L
+    private var maxSpeed: Double? = null
+    private var altitudeTimeIntegral = 0.0
+    private var altitudeTimeDuration = 0L
+    private var altitudeDistanceIntegral = 0.0
+    private var altitudeDistance = 0.0
+    private var minTransmission: Double? = null
+    private var maxTransmission: Double? = null
+    private var transmissionIntegral = 0.0
+    private var transmissionDuration = 0L
+    private var engineRunning = 0L
+    private var engineKnown = 0L
     private var distance: Double? = null
     private var ascent: Double? = null
     private var descent: Double? = null
@@ -269,6 +289,17 @@ class TripMetrics {
         maxOutsideTemp = null
         outsideTempIntegral = 0.0
         outsideTempDuration = 0L
+        maxSpeed = null
+        altitudeTimeIntegral = 0.0
+        altitudeTimeDuration = 0L
+        altitudeDistanceIntegral = 0.0
+        altitudeDistance = 0.0
+        minTransmission = null
+        maxTransmission = null
+        transmissionIntegral = 0.0
+        transmissionDuration = 0L
+        engineRunning = 0L
+        engineKnown = 0L
         distance = null
         ascent = null
         descent = null
@@ -317,17 +348,49 @@ class TripMetrics {
                     outsideTempIntegral += oldTemp * dt
                     outsideTempDuration += dt
                 }
+                // Both altitude samples must be fresh, quality GPS measurements.
+                // Use the same interval distance as the existing trip odometer.
+                val meanAltitude = validAverageAltitude(previous)?.let { old ->
+                    validAverageAltitude(sample)?.let { new -> (old + new) / 2.0 }
+                }
+                if (meanAltitude != null) {
+                    altitudeTimeIntegral += meanAltitude * dt
+                    altitudeTimeDuration += dt
+                }
+                val oldTransmission = validTransmissionTemp(previous)
+                if (oldTransmission != null && validTransmissionTemp(sample) != null) {
+                    transmissionIntegral += oldTransmission * dt.toDouble()
+                    transmissionDuration += dt
+                }
+                // Count only intervals with known engine state at both ends.
+                // Independent of vehicle speed; ESS and key-off contribute zero.
+                val oldRunning = engineState(previous)
+                val newRunning = engineState(sample)
+                if (oldRunning != null && oldRunning == newRunning) {
+                    engineKnown += dt
+                    if (oldRunning) engineRunning += dt
+                }
                 if (state == MotionState.MOVING) {
                     val gear = MovingGear.fromCode(previous.gear.takeIf { previous.connected })
                     movingGearMs[gear] = (movingGearMs[gear] ?: 0L) + dt
                     val oldSpeed = previous.speedMps ?: 0.0
                     val speed = if (newState == MotionState.MOVING) (oldSpeed + requireNotNull(sample.speedMps)) / 2 else oldSpeed
-                    distance = (distance ?: 0.0) + speed * dt / 1000.0
+                    val segmentM = speed * dt / 1000.0
+                    distance = (distance ?: 0.0) + segmentM
+                    if (meanAltitude != null && segmentM > 0.0) {
+                        altitudeDistanceIntegral += meanAltitude * segmentM
+                        altitudeDistance += segmentM
+                    }
                 }
             }
         }
         if (sample.state() != MotionState.UNKNOWN && distance == null) distance = 0.0
+        observeSpeed(sample.speedMps)
         acceptAltitude(sample)
+        validTransmissionTemp(sample)?.let { temp ->
+            minTransmission = minTransmission?.let { minOf(it, temp) } ?: temp
+            maxTransmission = maxTransmission?.let { maxOf(it, temp) } ?: temp
+        }
         validOutsideTemp(sample)?.let { temp ->
             minOutsideTemp = minOutsideTemp?.let { minOf(it, temp) } ?: temp
             maxOutsideTemp = maxOutsideTemp?.let { maxOf(it, temp) } ?: temp
@@ -342,6 +405,31 @@ class TripMetrics {
         }
         last = sample
         accountedUntil = sample.elapsedMs
+    }
+
+    /** Also called for each valid live speed reading between trip ticks. */
+    fun observeSpeed(speedMps: Double?) {
+        if (startMs == null || ended) return
+        speedMps?.takeIf { it.isFinite() && it >= 0.0 }?.let { speed ->
+            maxSpeed = maxSpeed?.let { maxOf(it, speed) } ?: speed
+        }
+    }
+
+    private fun validAverageAltitude(sample: TripSample): Double? =
+        sample.altitudeM?.takeIf {
+            RollingElevationBaseline.valid(sample.fixElapsedMs, sample.elapsedMs, it, sample.altitudeAccuracyM)
+        }
+
+    private fun validTransmissionTemp(sample: TripSample): Double? =
+        sample.transmissionTempF?.takeIf { sample.connected && it.isFinite() }
+
+    private fun engineState(sample: TripSample): Boolean? {
+        val rpm = sample.rpm?.takeIf { sample.connected && it.isFinite() } ?: return null
+        return when {
+            isEngineRunningRpm(rpm) -> true
+            rpm == 0.0 -> false
+            else -> null
+        }
     }
 
     private fun validOutsideTemp(sample: TripSample): Double? =
@@ -435,6 +523,12 @@ class TripMetrics {
         return TripSnapshot(true, !ended, false, end - start, distance, ascent, descent, minimum, maximum,
             copy, disconnect, startUtc, endUtc, minPitch, maxPitch, minRoll, maxRoll,
             movingGearMs.toMap(), minOutsideTemp, maxOutsideTemp,
-            if (outsideTempDuration > 0L) outsideTempIntegral / outsideTempDuration else null)
+            if (outsideTempDuration > 0L) outsideTempIntegral / outsideTempDuration else null,
+            maxSpeed,
+            if (altitudeDistance > 0.0) altitudeDistanceIntegral / altitudeDistance else null,
+            if (altitudeTimeDuration > 0L) altitudeTimeIntegral / altitudeTimeDuration else null,
+            minTransmission, maxTransmission,
+            if (transmissionDuration > 0L) transmissionIntegral / transmissionDuration else null,
+            engineRunning.takeIf { engineKnown > 0L })
     }
 }

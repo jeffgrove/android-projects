@@ -333,4 +333,63 @@ class TripMetricsTest {
         assertNull(trip.snapshot(15000).minAltitudeM)
     }
 
+
+    @Test
+    fun weightedAltitudeUsesCoveredDistanceAndTimeSeparately() {
+        val trip = TripMetrics()
+        trip.start(0, 0)
+        trip.accept(sample(0, speed = 2.0, altitude = 100.0))
+        trip.accept(sample(1, speed = 2.0, altitude = 120.0))
+        trip.accept(sample(3, speed = 6.0, altitude = 160.0))
+        // Missing seven seconds must not enter either weighted average.
+        trip.accept(sample(10, speed = 0.0, rpm = 0.0, altitude = 200.0))
+        trip.accept(sample(12, speed = 0.0, rpm = 0.0, altitude = 220.0))
+        trip.accept(sample(13, speed = 0.0, rpm = 0.0, altitude = null))
+        trip.accept(sample(14, speed = 0.0, rpm = 0.0, altitude = 300.0))
+        val result = trip.snapshot(14000)
+        assertEquals(10.0, result.distanceM!!, 1e-9)
+        assertEquals(134.0, result.avgAltitudeDistanceM!!, 1e-9)
+        assertEquals(162.0, result.avgAltitudeTimeM!!, 1e-9)
+        assertEquals(3000L, result.engineRunningMs!!)
+        trip.end(14000, 14000)
+        assertEquals(134.0, trip.snapshot(16000).avgAltitudeDistanceM!!, 1e-9)
+    }
+
+    @Test
+    fun speedPeaksAndTemperatureStatsResetBetweenTrips() {
+        val trip = TripMetrics()
+        trip.start(0, 0)
+        trip.accept(sample(0, speed = 0.0).copy(transmissionTempF = 80.0))
+        trip.accept(sample(1, speed = 2.0).copy(transmissionTempF = 100.0))
+        trip.observeSpeed(9.0)
+        trip.observeSpeed(Double.NaN)
+        trip.observeSpeed(-5.0)
+        val result = trip.snapshot(1000)
+        assertEquals(9.0, result.maxSpeedMps!!, 1e-9)
+        assertEquals(80.0, result.minTransmissionTempF!!, 1e-9)
+        assertEquals(100.0, result.maxTransmissionTempF!!, 1e-9)
+        assertEquals(80.0, result.avgTransmissionTempF!!, 1e-9)
+        trip.end(1000, 1000)
+        trip.observeSpeed(20.0)
+        assertEquals(9.0, trip.snapshot(2000).maxSpeedMps!!, 1e-9)
+        trip.start(2000, 2000)
+        val reset = trip.snapshot(2000)
+        assertNull(reset.maxSpeedMps)
+        assertNull(reset.avgAltitudeDistanceM)
+        assertNull(reset.avgAltitudeTimeM)
+        assertNull(reset.minTransmissionTempF)
+        assertNull(reset.engineRunningMs)
+    }
+
+    @Test
+    fun stoppedTripHasTimeButNoDistanceWeightedAltitude() {
+        val trip = TripMetrics()
+        trip.start(0, 0)
+        trip.accept(sample(0, speed = 0.0, altitude = 100.0))
+        trip.accept(sample(1, speed = 0.0, altitude = 120.0))
+        val result = trip.snapshot(1000)
+        assertNull(result.avgAltitudeDistanceM)
+        assertEquals(110.0, result.avgAltitudeTimeM!!, 1e-9)
+        assertEquals(0.0, result.maxSpeedMps!!, 1e-9)
+    }
 }

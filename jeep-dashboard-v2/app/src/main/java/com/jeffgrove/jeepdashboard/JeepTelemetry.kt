@@ -27,11 +27,11 @@ data class DidBlockReply(val data: List<Int>? = null, val negativeCode: Int? = n
 
 fun transferCaseLabel(code: Int): String = when (code) {
     0 -> "Shifting"
-    1 -> "4WD Low"
-    3 -> "2WD"
+    1 -> "4 Lo"
+    3 -> "2 Hi"
     4 -> "Neutral"
-    5 -> "4WD Auto"
-    6 -> "4WD Part Time"
+    5 -> "4 Auto"
+    6 -> "4 Hi"
     else -> "Unknown (%02X)".format(Locale.US, code)
 }
 

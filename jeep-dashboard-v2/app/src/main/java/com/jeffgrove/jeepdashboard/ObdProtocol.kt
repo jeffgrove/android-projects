@@ -50,8 +50,8 @@ enum class LiveField(
     val logOnly: Boolean get() = logOnlyColumn != null
     val backgroundPoll: Boolean get() = logOnly && intervalMs > 1000L
     val freshnessMs: Long get() = when (this) {
-        SPEED, RPM, GEAR, TRANSFER_CASE -> 3500L
-        FUEL_RATE, ACTUAL_TORQUE, ENGINE_RUNTIME -> 2500L
+        SPEED, RPM, GEAR, TRANSFER_CASE, ENGINE_RUNTIME -> 3500L
+        FUEL_RATE, ACTUAL_TORQUE -> 2500L
         else -> intervalMs + 5000L
     }
 

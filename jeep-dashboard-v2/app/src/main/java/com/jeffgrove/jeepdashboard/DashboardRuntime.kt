@@ -129,6 +129,7 @@ class DashboardRuntime private constructor(private val app: Application) {
 
     private fun recordGaugeReading(field: LiveField, reading: Reading) {
         if (!trip.running || !reading.valid || reading.measuredAtMs < tripStartedElapsedMs) return
+        if (field == LiveField.SPEED) metrics.observeSpeed(reading.numeric?.times(0.44704))
         val rpm = vehicle.readings[LiveField.RPM].freshNumber(reading.measuredAtMs, 3500L)
         val old = gaugeExtrema[field]
         val next = accumulateGaugeExtrema(field, old, reading.numeric, rpm)
@@ -287,7 +288,9 @@ class DashboardRuntime private constructor(private val app: Application) {
         val sample = TripSample(now, selectedSpeed, rpm, gear, vehicle.connected,
             fix?.altitudeM, fix?.verticalAccuracyM?.toDouble(),
             fix?.elapsedNanos?.div(1_000_000L), pitchDeg = angles?.pitch, rollDeg = angles?.roll,
-            outsideTempF = outsideTemp)
+            outsideTempF = outsideTemp,
+            transmissionTempF = vehicle.readings[LiveField.TRANSMISSION]
+                .freshNumber(now, LiveField.TRANSMISSION.freshnessMs))
         metrics.accept(sample)
         trip = metrics.snapshot(now)
         val fuelRate = if (sample.connected) vehicle.readings[LiveField.FUEL_RATE]
@@ -428,6 +431,13 @@ class DashboardRuntime private constructor(private val app: Application) {
             put("min_outside_temp_f", s.minOutsideTempF)
             put("max_outside_temp_f", s.maxOutsideTempF)
             put("avg_outside_temp_f", s.avgOutsideTempF)
+            put("max_speed_mps", s.maxSpeedMps)
+            put("avg_altitude_distance_m", s.avgAltitudeDistanceM)
+            put("avg_altitude_time_m", s.avgAltitudeTimeM)
+            put("min_transmission_temp_f", s.minTransmissionTempF)
+            put("max_transmission_temp_f", s.maxTransmissionTempF)
+            put("avg_transmission_temp_f", s.avgTransmissionTempF)
+            put("engine_running_ms", s.engineRunningMs)
             put("fuel_trip", JSONObject().apply {
                 put("used_gal", fuelTrip.usedGal)
                 put("idle_gal", fuelTrip.idleGal)
@@ -508,7 +518,14 @@ class DashboardRuntime private constructor(private val app: Application) {
             } ?: emptyMap(),
             minOutsideTempF = number("min_outside_temp_f"),
             maxOutsideTempF = number("max_outside_temp_f"),
-            avgOutsideTempF = number("avg_outside_temp_f")
+            avgOutsideTempF = number("avg_outside_temp_f"),
+            maxSpeedMps = number("max_speed_mps"),
+            avgAltitudeDistanceM = number("avg_altitude_distance_m"),
+            avgAltitudeTimeM = number("avg_altitude_time_m"),
+            minTransmissionTempF = number("min_transmission_temp_f"),
+            maxTransmissionTempF = number("max_transmission_temp_f"),
+            avgTransmissionTempF = number("avg_transmission_temp_f"),
+            engineRunningMs = json.optLong("engine_running_ms", -1L).takeIf { it >= 0L }
         )
     }.getOrDefault(TripSnapshot())
 }

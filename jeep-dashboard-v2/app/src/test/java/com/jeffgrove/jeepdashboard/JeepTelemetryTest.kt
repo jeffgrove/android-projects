@@ -22,7 +22,7 @@ class JeepTelemetryTest {
         assertNull(ObdProtocol.jeepScalar(ipc.replace("62 02 00", "62 02 01"), JeepDid.OUTSIDE).raw)
         assertEquals("4.000", LiveField.LOW_RANGE_RATIO.format(requireNotNull(
             ObdProtocol.jeepScalar("7E9 05 62 55 52 0F A0", JeepDid.LOW_RANGE_RATIO).raw)))
-        assertEquals("4WD Part Time", LiveField.TRANSFER_CASE.format(requireNotNull(
+        assertEquals("4 Hi", LiveField.TRANSFER_CASE.format(requireNotNull(
             ObdProtocol.jeepScalar("7E9 04 62 50 3D 06", JeepDid.TRANSFER_STATUS).raw)))
         assertEquals("Unknown (02)", transferCaseLabel(2))
         assertNull(ObdProtocol.jeepScalar("7E9 05 62 50 3D 06 00", JeepDid.TRANSFER_STATUS).raw)

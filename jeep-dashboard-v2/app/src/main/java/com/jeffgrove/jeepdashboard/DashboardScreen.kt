@@ -235,7 +235,8 @@ private fun MainInstruments(
             verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 InstrumentValue("Speed", speed?.let { fmt("%.0f", it) } ?: "—", "mph", valueSize, wide,
-                    Modifier.weight(1f).fillMaxHeight())
+                    Modifier.weight(1f).fillMaxHeight(),
+                    secondaryValue = "Max: ${runtime.trip.maxSpeedMph.takeIf { runtime.trip.running }?.let { fmt("%.0f", it) } ?: "—"}")
                 InstrumentValue(
                     if (steeringMode) "Steering Angle" else "Gear",
                     if (steeringMode) JeepCalibration.steeringDisplay(motion?.analog?.frontWheelDeg) else gear ?: "—",
@@ -250,8 +251,8 @@ private fun MainInstruments(
             }
             Row(Modifier.fillMaxWidth().height(inclineHeight), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 // ABS-based low-speed estimate; never use the tablet's orientation.
-                InclinationCard(runtime.inclineConfig.pitchSpec().copy(label = "Pitch Est."), angles?.pitch, now, wide, Modifier.weight(1f).fillMaxHeight())
-                InclinationCard(runtime.inclineConfig.rollSpec().copy(label = "Roll Est."), angles?.roll, now, wide, Modifier.weight(1f).fillMaxHeight())
+                InclinationCard(runtime.inclineConfig.pitchSpec(), angles?.pitch, now, wide, Modifier.weight(1f).fillMaxHeight())
+                InclinationCard(runtime.inclineConfig.rollSpec(), angles?.roll, now, wide, Modifier.weight(1f).fillMaxHeight())
             }
             val gridModifier = if (fitDashboard) Modifier.fillMaxWidth().weight(1f) else Modifier.fillMaxWidth()
             BoxWithConstraints(gridModifier, contentAlignment = Alignment.Center) {
@@ -314,20 +315,28 @@ private fun InstrumentValue(label: String, value: String, unit: String, size: In
                             secondaryValue: String? = null, onCycle: (() -> Unit)? = null) {
     val click = if (onCycle == null) Modifier else Modifier.clickable(onClick = onCycle)
         .semantics { contentDescription = "$label; tap to cycle display" }
-    Column(modifier.instrumentTile().then(click).heightIn(min = if (wide) 90.dp else 76.dp)
+    // Reserve identical label, number and footer slots in all three tiles.
+    // A two-line steering label never shifts the neighboring values.
+    val density = LocalDensity.current
+    val labelHeight = with(density) { (if (wide) 44 else 36).sp.toDp() }
+    val valueHeight = with(density) { (if (wide) 57 else 40).sp.toDp() }
+    val footerHeight = with(density) { (if (wide) 19 else 16).sp.toDp() }
+    Column(modifier.instrumentTile().then(click)
         .padding(horizontal = 4.dp, vertical = 4.dp),
         horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
-        Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+        Box(Modifier.fillMaxWidth().height(labelHeight), contentAlignment = Alignment.Center) {
             Text(parameterTitle(label, unit), color = primaryText, fontSize = (if (wide) 19 else 14).sp,
                 lineHeight = (if (wide) 22 else 18).sp, maxLines = 2, textAlign = TextAlign.Center,
                 modifier = Modifier.padding(end = if (onCycle == null) 0.dp else 14.dp))
             if (onCycle != null) CycleDisplayIcon(Modifier.align(Alignment.TopEnd).size(13.dp))
         }
-        Text(value, color = if (value.startsWith("—")) secondaryText else primaryText,
-            fontSize = size.sp, lineHeight = (size * 1.1f).sp,
-            fontWeight = FontWeight.SemiBold, maxLines = 1)
-        if (secondaryValue != null) {
-            Text(secondaryValue, color = secondaryText, fontSize = (if (wide) 14 else 11).sp,
+        Box(Modifier.fillMaxWidth().height(valueHeight), contentAlignment = Alignment.Center) {
+            Text(value, color = if (value.startsWith("—")) secondaryText else primaryText,
+                fontSize = size.sp, lineHeight = (size * 1.1f).sp,
+                fontWeight = FontWeight.SemiBold, maxLines = 1)
+        }
+        Box(Modifier.fillMaxWidth().height(footerHeight), contentAlignment = Alignment.Center) {
+            Text(secondaryValue.orEmpty(), color = secondaryText, fontSize = (if (wide) 14 else 11).sp,
                 lineHeight = (if (wide) 17 else 14).sp, maxLines = 1, textAlign = TextAlign.Center)
         }
     }
@@ -580,12 +589,18 @@ private fun TripScreen(activity: ComponentActivity, runtime: DashboardRuntime) {
     val summary = listOf(
         ParameterValue("Distance", "mi", miles(t.distanceM)),
         d("Trip Time", t.elapsedMs),
-        ParameterValue("Avg Moving Speed", "mph", movingMph(t))
+        ParameterValue("Avg Moving Speed", "mph", movingMph(t)),
+        ParameterValue("Max Speed", "mph", t.maxSpeedMph?.let { fmt("%.0f", it) } ?: "—")
     )
     val temperatures = listOf(
         ParameterValue("Min Outside Temp", "f", LiveField.OUTSIDE.formatNumber(t.minOutsideTempF)),
         ParameterValue("Max Outside Temp", "f", LiveField.OUTSIDE.formatNumber(t.maxOutsideTempF)),
         ParameterValue("Avg Outside Temp", "f", LiveField.OUTSIDE.formatNumber(t.avgOutsideTempF))
+    )
+    val transmissionTemperatures = listOf(
+        ParameterValue("Min Trans Temp", "f", LiveField.TRANSMISSION.formatNumber(t.minTransmissionTempF)),
+        ParameterValue("Max Trans Temp", "f", LiveField.TRANSMISSION.formatNumber(t.maxTransmissionTempF)),
+        ParameterValue("Avg Trans Temp", "f", LiveField.TRANSMISSION.formatNumber(t.avgTransmissionTempF))
     )
     val start = listOf(
         ParameterValue("Start Date", "", localDate(t.startUtcMs)),
@@ -596,6 +611,8 @@ private fun TripScreen(activity: ComponentActivity, runtime: DashboardRuntime) {
         ParameterValue("End Time", "", localTime(t.endUtcMs.takeUnless { t.running }))
     )
     val altitude = listOf(
+        ParameterValue("Avg Elevation (Distance)", "ft", feet(t.avgAltitudeDistanceM)),
+        ParameterValue("Avg Elevation (Time)", "ft", feet(t.avgAltitudeTimeM)),
         ParameterValue("Max Elevation", "ft", feet(t.maxAltitudeM)),
         ParameterValue("Min Elevation", "ft", feet(t.minAltitudeM)),
         ParameterValue("Elevation Gain", "ft", feet(t.ascentM)),
@@ -609,6 +626,7 @@ private fun TripScreen(activity: ComponentActivity, runtime: DashboardRuntime) {
         ParameterValue("Max Roll", "deg", angle(t.maxRollDeg))
     )
     val states = listOf(
+        elapsedParameter("Engine Run Time", t.engineRunningMs.takeIf { t.started }).copy(unit = ""),
         breakdown("Moving Time", t.movingMs),
         breakdown("Stop Time", t.totalStopMs),
         breakdown("Idle Time", t.idleMs),
@@ -634,6 +652,9 @@ private fun TripScreen(activity: ComponentActivity, runtime: DashboardRuntime) {
             }
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 temperatures.forEach { TripTemperatureValue(it, wide, Modifier.weight(1f)) }
+            }
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                transmissionTemperatures.forEach { TripTemperatureValue(it, wide, Modifier.weight(1f)) }
             }
             TripDivider()
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(18.dp)) {

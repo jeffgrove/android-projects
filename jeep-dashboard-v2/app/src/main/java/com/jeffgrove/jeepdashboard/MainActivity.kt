@@ -555,7 +555,8 @@ fun ObdConnectionScreen(model: BluetoothDashboardModel, requestPermission: () ->
 
         val errors = LiveField.values().mapNotNull { field ->
             val detail = model.readings[field]?.detail.orEmpty()
-            if (detail.startsWith("ECU rejected") || detail.startsWith("No valid reply"))
+            if (detail.startsWith("ECU rejected") || detail.startsWith("No valid reply") ||
+                (field == LiveField.ENGINE_RUNTIME && detail == "Not supported by PCM"))
                 field.label to detail else null
         }
         if (errors.isNotEmpty()) {
