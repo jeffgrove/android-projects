@@ -50,7 +50,7 @@ data class TripSample(
     val altitudeM: Double? = null,
     val altitudeAccuracyM: Double? = null,
     val fixElapsedMs: Long? = null,
-    // Set only for a valid calibrated vehicle-mounted IMU, never tablet attitude.
+    // Jeep ABS low-speed estimate; never tablet attitude.
     val pitchDeg: Double? = null,
     val rollDeg: Double? = null,
     val outsideTempF: Double? = null

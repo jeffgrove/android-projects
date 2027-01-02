@@ -166,6 +166,15 @@ class BluetoothDashboardModel(application: Application) : AndroidViewModel(appli
     var readings by mutableStateOf<Map<LiveField, Reading>>(emptyMap())
         private set
 
+    var absMotion by mutableStateOf<TimedJeepSample<AbsMotion>?>(null)
+        private set
+    var absOffsets by mutableStateOf<TimedJeepSample<AbsOffsets>?>(null)
+        private set
+    var absAnalogDetail by mutableStateOf("")
+        private set
+    var absOffsetsDetail by mutableStateOf("")
+        private set
+
     // Delivered on the main thread for each newly received OBD sample.
     // Trip statistics need not depend on which page is visible.
     internal var readingListener: ((LiveField, Reading) -> Unit)? = null
@@ -265,6 +274,10 @@ class BluetoothDashboardModel(application: Application) : AndroidViewModel(appli
         connected = false
         identification = ""
         readings = emptyMap()
+        absMotion = null
+        absOffsets = null
+        absAnalogDetail = ""
+        absOffsetsDetail = ""
         status = "Connecting to ${device.name}..."
 
         executor.execute {
@@ -311,6 +324,8 @@ class BluetoothDashboardModel(application: Application) : AndroidViewModel(appli
                     faultRequested.set(false)
                     // Never display old measurements as live after a disconnect.
                     readings = emptyMap()
+                    absMotion = null
+                    absOffsets = null
                     scheduleAutoRetry()
                 }
             }
@@ -338,6 +353,12 @@ class BluetoothDashboardModel(application: Application) : AndroidViewModel(appli
         var lastValid = SystemClock.elapsedRealtime()
         var hasLiveReading = false
         var nextFaultCheck = 0L
+        var nextAbsAnalog = 0L
+        var nextAbsOffsets = 0L
+        var absAnalogRejected = false
+        var absOffsetsRejected = false
+        var speedReading: Reading? = null
+        val estimator = JeepInclinationEstimator()
         while (!stopRequested.get()) {
             var experimentalPolled = false
             for (field in orderedFields) {
@@ -353,7 +374,11 @@ class BluetoothDashboardModel(application: Application) : AndroidViewModel(appli
                     val result = when (field) {
                         LiveField.GEAR -> ObdProtocol.gear(reply)
                         LiveField.OIL -> ObdProtocol.oil(reply)
-                        else -> ObdProtocol.transmission(reply)
+                        LiveField.TRANSMISSION -> ObdProtocol.transmission(reply)
+                        LiveField.OUTSIDE -> ObdProtocol.jeepScalar(reply, JeepDid.OUTSIDE)
+                        LiveField.TRANSFER_CASE -> ObdProtocol.jeepScalar(reply, JeepDid.TRANSFER_STATUS)
+                        LiveField.LOW_RANGE_RATIO -> ObdProtocol.jeepScalar(reply, JeepDid.LOW_RANGE_RATIO)
+                        else -> error("No enhanced decoder for $field")
                     }
                     val raw = result.raw
                     when {
@@ -374,6 +399,7 @@ class BluetoothDashboardModel(application: Application) : AndroidViewModel(appli
                         Reading(field.format(raw), valid = true, numeric = field.numeric(raw), measuredAtMs = now)
                     }
                 }
+                if (field == LiveField.SPEED) speedReading = reading
                 nextDue[field] = now + interval
                 if (reading.valid && !field.logOnly) {
                     lastValid = now
@@ -390,6 +416,40 @@ class BluetoothDashboardModel(application: Application) : AndroidViewModel(appli
                     readingListener?.invoke(field, reading)
                 }
                 if (now - lastValid > 8_000L) throw java.io.IOException("No valid vehicle data")
+            }
+            // Poll the two shared ABS blocks once each, rather than repeating a
+            // request for each sensor. A missing optional block never masks an
+            // otherwise healthy PCM/TCM connection.
+            if (!stopRequested.get() && !absAnalogRejected && SystemClock.elapsedRealtime() >= nextAbsAnalog) {
+                val reply = link.readJeepDid(JeepDid.ABS_ANALOG)
+                val now = SystemClock.elapsedRealtime()
+                val result = ObdProtocol.jeepBlock(reply, JeepDid.ABS_ANALOG)
+                val analog = result.data?.let(::AbsAnalog)
+                val motion = if (analog != null) {
+                    TimedJeepSample(AbsMotion(analog, estimator.accept(analog,
+                        speedReading.freshNumber(now, LiveField.SPEED.freshnessMs), now)), now)
+                } else {
+                    estimator.reset()
+                    null
+                }
+                absAnalogRejected = result.explicitlyRejected
+                nextAbsAnalog = now + if (motion != null) 1000L else 10_000L
+                postLive {
+                    absMotion = motion
+                    absAnalogDetail = if (motion != null) "" else replySummary(reply)
+                }
+            }
+            if (!stopRequested.get() && !absOffsetsRejected && SystemClock.elapsedRealtime() >= nextAbsOffsets) {
+                val reply = link.readJeepDid(JeepDid.ABS_OFFSETS)
+                val now = SystemClock.elapsedRealtime()
+                val result = ObdProtocol.jeepBlock(reply, JeepDid.ABS_OFFSETS)
+                val offsets = result.data?.let { TimedJeepSample(AbsOffsets(it), now) }
+                absOffsetsRejected = result.explicitlyRejected
+                nextAbsOffsets = now + if (offsets != null) 10_000L else 30_000L
+                postLive {
+                    absOffsets = offsets
+                    absOffsetsDetail = if (offsets != null) "" else replySummary(reply)
+                }
             }
             // Check stored/pending codes on connection, then at a modest cadence.
             // Manual Read Fault Codes remains available. Never issue a clear command.
@@ -429,6 +489,8 @@ class BluetoothDashboardModel(application: Application) : AndroidViewModel(appli
         connected = false
         status = "Disconnecting..."
         readings = emptyMap()
+        absMotion = null
+        absOffsets = null
         stopRequested.set(true)
         // Closing the socket interrupts connect/read. Keep Connect disabled
         // until the previous worker has finished and released its resources.

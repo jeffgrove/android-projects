@@ -30,11 +30,11 @@ class ObdProtocolTest {
     }
 
     @Test
-    fun outsideTempUsesAdvertisedPidAndFahrenheit() {
-        val field = LiveField.OUTSIDE
+    fun originalPcmOutsideTempRemainsAvailableForComparison() {
+        val field = LiveField.PCM_OUTSIDE
         assertEquals(0x46, field.pid)
         assertEquals(1, field.dataBytes)
-        assertEquals("Outside Temp", field.label)
+        assertEquals("PCM Outside Temp", field.label)
         assertEquals("f", field.unit)
         assertEquals(setOf(0x42, 0x46),
             ObdProtocol.supportedPids("7E8 06 41 40 44 00 00 00", 0x40))
@@ -132,7 +132,7 @@ class ObdProtocolTest {
         assertEquals(0x45, LiveField.RELATIVE_THROTTLE.pid)
         assertEquals(1000L, LiveField.RELATIVE_THROTTLE.intervalMs)
         assertFalse(LiveField.RELATIVE_THROTTLE.logOnly)
-        assertEquals(18, logOnlyFields.size)
+        assertEquals(19, logOnlyFields.size)
         val fast = setOf(LiveField.FUEL_RATE, LiveField.ACTUAL_TORQUE, LiveField.ENGINE_RUNTIME)
         assertEquals(fast, logOnlyFields.filter { it.intervalMs == 1000L }.toSet())
         assertTrue(logOnlyFields.all { it.logOnly && it.pid != null })

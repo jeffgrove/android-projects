@@ -70,7 +70,7 @@ class TripLogStorageTest {
     }
 
     @Test
-    fun v219BaselineHasExactColumnOrderAndBlankValues() {
+    fun v220PreservesV219PrefixAndSimpleSchema() {
         val simple = listOf("android_utc", "gps_utc", "elapsed_s",
             "distance_mi", "elevation_gain_ft", "elevation_loss_ft",
             "obd_speed_mph", "gps_speed_mph", "gear", "engine_rpm", "motion_state",
@@ -90,16 +90,25 @@ class TripLogStorageTest {
             "trip_speed_mph", "speed_source", "gps_horizontal_accuracy_m", "gps_vertical_accuracy_m",
             "gps_speed_accuracy_mps", "gps_fix_age_ms")
         assertEquals(simple, TripLogSchema.simpleColumns)
-        assertEquals(simple + fullOnly, TripLogSchema.columns)
+        val v220 = listOf(
+            "pcm_outside_air_temp_f",
+            "transfer_case_status_code", "transfer_case_status", "transfer_case_low_range_ratio",
+            "steering_angle_deg", "steering_wheel_angle_deg", "steering_angle_raw",
+            "longitudinal_acceleration_mps2", "lateral_acceleration_mps2", "yaw_rate_deg_per_s",
+            "longitudinal_acceleration_raw", "lateral_acceleration_raw", "yaw_rate_raw",
+            "longitudinal_acceleration_offset_mps2", "lateral_acceleration_offset_mps2", "yaw_rate_offset_deg_per_s",
+            "abs_analog_data_hex", "abs_offsets_data_hex", "abs_analog_age_ms", "abs_offsets_age_ms"
+        )
+        assertEquals(simple + fullOnly + v220, TripLogSchema.columns)
         assertEquals(25, simple.size)
-        assertEquals(57, TripLogSchema.columns.distinct().size)
+        assertEquals(77, TripLogSchema.columns.distinct().size)
         assertFalse("app_version" in TripLogSchema.columns)
         val values = TripLogSchema.columns.associateWith { null as Any? }.toMutableMap().apply {
             this["android_utc"] = "2027-01-01T02:30:00Z"
             this["relative_throttle_pct"] = 15.1234567
         }
         val row = TripLogSchema.line(values)
-        assertEquals(56, row.count { it == '\t' })
+        assertEquals(76, row.count { it == '\t' })
         assertTrue(row.endsWith("\t\n"))
         assertTrue(row.contains("15.1234567"))
         assertTrue(runCatching { TripLogSchema.line(values - "gps_fix_age_ms") }.isFailure)

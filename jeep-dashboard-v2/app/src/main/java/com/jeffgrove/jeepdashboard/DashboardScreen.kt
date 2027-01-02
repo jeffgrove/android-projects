@@ -52,7 +52,7 @@ private val available = Color(0xFF54C985)
 private val gaugeBandThickness = 18.dp
 private val tileShape = RoundedCornerShape(10.dp)
 private val pages = listOf("Dashboard", "Trip", "Data", "FaultCodes", "Logs")
-private val menuPages = listOf("OBD Connection", "Sensors", "Fuel Data", "Settings")
+private val menuPages = listOf("OBD Connection", "Sensors", "Fuel Data", "Off-Road Data", "Settings")
 
 private fun Modifier.instrumentTile(): Modifier =
     background(surface, tileShape).border(1.dp, border, tileShape)
@@ -132,6 +132,7 @@ fun DashboardShell(
                 "Data", "Gauges" -> GaugeDetails(vehicle, runtime, now)
                 "OBD Connection", "Vehicle Data", "Diagnostics" -> ObdConnectionScreen(vehicle, requestBluetooth)
                 "Fuel Data" -> FuelDataScreen(vehicle, runtime, now)
+                "Off-Road Data" -> OffRoadDataScreen(vehicle, now)
                 "Sensors", "Device Sensors" -> DeviceSensorScreen(activity, sensors, requestLocation)
                 "FaultCodes", "Fault Codes" -> FaultScreen(vehicle)
                 "Settings" -> DashboardSettings(runtime)
@@ -209,6 +210,13 @@ private fun MainInstruments(
     val speed = vehicle.number(LiveField.SPEED, now)
     val gear = vehicle.number(LiveField.GEAR, now)?.toInt()?.let(::gearLabel)
     val rpm = vehicle.number(LiveField.RPM, now)
+    val observation = uiObservationTime(now, SystemClock.elapsedRealtime())
+    val motion = vehicle.absMotion?.fresh(observation, 3500L)
+    val angles = motion?.inclination?.takeIf {
+        speed != null && speed in 0.0..JeepCalibration.MAX_INCLINATION_SPEED_MPH
+    }
+    val transfer = LiveField.TRANSFER_CASE.formatNumber(vehicle.number(LiveField.TRANSFER_CASE, now))
+    var steeringMode by rememberSaveable { mutableStateOf(false) }
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val wide = maxWidth >= 600.dp
         val valueSize = if (wide) 50 else 34
@@ -228,15 +236,22 @@ private fun MainInstruments(
             Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 InstrumentValue("Speed", speed?.let { fmt("%.0f", it) } ?: "—", "mph", valueSize, wide,
                     Modifier.weight(1f).fillMaxHeight())
-                InstrumentValue("Gear", gear ?: "—", "", valueSize, wide, Modifier.weight(1f).fillMaxHeight())
+                InstrumentValue(
+                    if (steeringMode) "Steering Angle" else "Gear",
+                    if (steeringMode) JeepCalibration.steeringDisplay(motion?.analog?.frontWheelDeg) else gear ?: "—",
+                    if (steeringMode) "deg" else "",
+                    if (steeringMode) (if (wide) 39 else 27) else valueSize, wide,
+                    Modifier.weight(1f).fillMaxHeight(), secondaryValue = transfer,
+                    onCycle = { steeringMode = !steeringMode }
+                )
                 InstrumentValue("Altitude", feet(fix?.altitudeM?.takeIf { it.isFinite() }),
                     "ft", if (wide) 44 else 29, wide, Modifier.weight(1f).fillMaxHeight(),
                     secondaryValue = "Max: ${feet(runtime.trip.maxAltitudeM.takeIf { runtime.trip.running })}")
             }
             Row(Modifier.fillMaxWidth().height(inclineHeight), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                // Only a calibrated, fixed-to-vehicle IMU may supply these angles.
-                InclinationCard(runtime.inclineConfig.pitchSpec(), null, now, wide, Modifier.weight(1f).fillMaxHeight())
-                InclinationCard(runtime.inclineConfig.rollSpec(), null, now, wide, Modifier.weight(1f).fillMaxHeight())
+                // ABS-based low-speed estimate; never use the tablet's orientation.
+                InclinationCard(runtime.inclineConfig.pitchSpec().copy(label = "Pitch Est."), angles?.pitch, now, wide, Modifier.weight(1f).fillMaxHeight())
+                InclinationCard(runtime.inclineConfig.rollSpec().copy(label = "Roll Est."), angles?.roll, now, wide, Modifier.weight(1f).fillMaxHeight())
             }
             val gridModifier = if (fitDashboard) Modifier.fillMaxWidth().weight(1f) else Modifier.fillMaxWidth()
             BoxWithConstraints(gridModifier, contentAlignment = Alignment.Center) {
@@ -296,12 +311,18 @@ private fun DashboardControls(
 
 @Composable
 private fun InstrumentValue(label: String, value: String, unit: String, size: Int, wide: Boolean, modifier: Modifier,
-                            secondaryValue: String? = null) {
-    Column(modifier.instrumentTile().heightIn(min = if (wide) 90.dp else 76.dp)
+                            secondaryValue: String? = null, onCycle: (() -> Unit)? = null) {
+    val click = if (onCycle == null) Modifier else Modifier.clickable(onClick = onCycle)
+        .semantics { contentDescription = "$label; tap to cycle display" }
+    Column(modifier.instrumentTile().then(click).heightIn(min = if (wide) 90.dp else 76.dp)
         .padding(horizontal = 4.dp, vertical = 4.dp),
         horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
-        Text(parameterTitle(label, unit), color = primaryText, fontSize = (if (wide) 19 else 14).sp,
-            lineHeight = (if (wide) 22 else 18).sp, maxLines = 2, textAlign = TextAlign.Center)
+        Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+            Text(parameterTitle(label, unit), color = primaryText, fontSize = (if (wide) 19 else 14).sp,
+                lineHeight = (if (wide) 22 else 18).sp, maxLines = 2, textAlign = TextAlign.Center,
+                modifier = Modifier.padding(end = if (onCycle == null) 0.dp else 14.dp))
+            if (onCycle != null) CycleDisplayIcon(Modifier.align(Alignment.TopEnd).size(13.dp))
+        }
         Text(value, color = if (value.startsWith("—")) secondaryText else primaryText,
             fontSize = size.sp, lineHeight = (size * 1.1f).sp,
             fontWeight = FontWeight.SemiBold, maxLines = 1)
@@ -309,6 +330,27 @@ private fun InstrumentValue(label: String, value: String, unit: String, size: In
             Text(secondaryValue, color = secondaryText, fontSize = (if (wide) 14 else 11).sp,
                 lineHeight = (if (wide) 17 else 14).sp, maxLines = 1, textAlign = TextAlign.Center)
         }
+    }
+}
+
+/** Single clockwise refresh-style arrow. The whole tile is the click target. */
+@Composable
+private fun CycleDisplayIcon(modifier: Modifier) {
+    Canvas(modifier) {
+        val w = size.width
+        val h = size.height
+        val ink = secondaryText.copy(alpha = .85f)
+        drawArc(ink, startAngle = 0f, sweepAngle = 300f, useCenter = false,
+            topLeft = Offset(w * .18f, h * .18f), size = Size(w * .64f, h * .64f),
+            style = Stroke(width = 1.4.dp.toPx()))
+        // Arrowhead at the upper-right end of the circular stroke.
+        val head = Path().apply {
+            moveTo(w * .84f, h * .12f)
+            lineTo(w * .84f, h * .43f)
+            lineTo(w * .54f, h * .43f)
+            close()
+        }
+        drawPath(head, ink)
     }
 }
 
@@ -647,6 +689,57 @@ private fun TripSection(title: String, entries: List<ParameterValue>, wide: Bool
                     textAlign = TextAlign.End)
             }
         }
+    }
+}
+
+@Composable
+private fun OffRoadDataScreen(vehicle: BluetoothDashboardModel, now: Long) {
+    val observation = uiObservationTime(now, SystemClock.elapsedRealtime())
+    val motion = vehicle.absMotion?.fresh(observation, 3500L)
+    val analog = motion?.analog
+    val offsets = vehicle.absOffsets?.fresh(observation, 25_000L)
+    val speed = vehicle.number(LiveField.SPEED, now)
+    val angles = motion?.inclination?.takeIf {
+        speed != null && speed in 0.0..JeepCalibration.MAX_INCLINATION_SPEED_MPH
+    }
+    val transfer = LiveField.TRANSFER_CASE.formatNumber(vehicle.number(LiveField.TRANSFER_CASE, now))
+    fun parameter(label: String, unit: String, number: Double?, decimals: Int = 2) =
+        ParameterValue(label, unit, displayDecimal(number, decimals))
+    val wide = LocalDensity.current.fontScale <= 1.2f
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(12.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        TripSection("Drivetrain", listOf(
+            ParameterValue("Transfer Case", "", transfer),
+            ParameterValue("Low Range Ratio", "", LiveField.LOW_RANGE_RATIO.formatNumber(vehicle.number(LiveField.LOW_RANGE_RATIO, now))),
+            ParameterValue("Steering Angle Est.", "deg", JeepCalibration.steeringDisplay(analog?.frontWheelDeg)),
+            parameter("Steering Wheel Angle", "deg", analog?.steeringWheelDeg, 1),
+            ParameterValue("Steering Raw", "", analog?.steeringRaw?.toString() ?: "—")
+        ), wide)
+        TripSection("Inclination Estimates", listOf(
+            parameter("Pitch Est.", "deg", angles?.pitch, 1),
+            parameter("Roll Est.", "deg", angles?.roll, 1)
+        ), wide)
+        Text("Uncalibrated; displayed only at 0–3 mph. Not a vehicle stability limit.",
+            color = secondaryText, fontSize = 12.sp)
+        TripSection("ABS Analog Data", listOf(
+            parameter("Longitudinal Acceleration", "m/s²", analog?.longitudinalMps2),
+            parameter("Lateral Acceleration", "m/s²", analog?.lateralMps2),
+            parameter("Yaw Rate", "deg/s", analog?.yawDegPerSecond),
+            ParameterValue("Longitudinal Raw", "", analog?.longitudinalRaw?.toString() ?: "—"),
+            ParameterValue("Lateral Raw", "", analog?.lateralRaw?.toString() ?: "—"),
+            ParameterValue("Yaw Raw", "", analog?.yawRaw?.toString() ?: "—")
+        ), wide)
+        TripSection("ABS Sensor Offsets", listOf(
+            parameter("Longitudinal Offset", "m/s²", offsets?.longitudinalMps2),
+            parameter("Lateral Offset", "m/s²", offsets?.lateralMps2),
+            parameter("Yaw Rate Offset", "deg/s", offsets?.yawDegPerSecond)
+        ), wide)
+        TripSection("Outside Temperature", listOf(
+            parameter("IPC Outside Temp", "f", vehicle.number(LiveField.OUTSIDE, now), 0),
+            parameter("PCM Outside Temp", "f", vehicle.number(LiveField.PCM_OUTSIDE, now), 0)
+        ), wide)
+        if (vehicle.absAnalogDetail.isNotBlank()) Text("ABS: ${vehicle.absAnalogDetail}", color = secondaryText, fontSize = 12.sp)
+        if (vehicle.absOffsetsDetail.isNotBlank()) Text("ABS Offsets: ${vehicle.absOffsetsDetail}", color = secondaryText, fontSize = 12.sp)
     }
 }
 

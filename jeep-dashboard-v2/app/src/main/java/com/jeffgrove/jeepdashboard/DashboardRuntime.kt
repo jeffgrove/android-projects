@@ -280,9 +280,14 @@ class DashboardRuntime private constructor(private val app: Application) {
         val selectedSpeed = speed ?: gnssSpeed
         val outsideTemp = vehicle.readings[LiveField.OUTSIDE]
             .freshNumber(now, LiveField.OUTSIDE.intervalMs + 5000L)
+        val motion = vehicle.absMotion?.fresh(now, 3500L)
+        val angles = motion?.inclination?.takeIf {
+            speed != null && speed / 0.44704 in 0.0..JeepCalibration.MAX_INCLINATION_SPEED_MPH
+        }
         val sample = TripSample(now, selectedSpeed, rpm, gear, vehicle.connected,
             fix?.altitudeM, fix?.verticalAccuracyM?.toDouble(),
-            fix?.elapsedNanos?.div(1_000_000L), outsideTempF = outsideTemp)
+            fix?.elapsedNanos?.div(1_000_000L), pitchDeg = angles?.pitch, rollDeg = angles?.roll,
+            outsideTempF = outsideTemp)
         metrics.accept(sample)
         trip = metrics.snapshot(now)
         val fuelRate = if (sample.connected) vehicle.readings[LiveField.FUEL_RATE]
@@ -321,6 +326,11 @@ class DashboardRuntime private constructor(private val app: Application) {
                 vehicle.readings[field].freshNumber(s.elapsedMs, field.freshnessMs) else null
             val torque = calculatedEngineTorque(live(LiveField.ACTUAL_TORQUE), live(LiveField.REFERENCE_TORQUE))
             val fuelRate = live(LiveField.FUEL_RATE)
+            val motionSample = vehicle.absMotion?.takeIf { s.connected && it.fresh(s.elapsedMs, 3500L) != null }
+            val analog = motionSample?.value?.analog
+            val offsetsSample = vehicle.absOffsets?.takeIf { s.connected && it.fresh(s.elapsedMs, 25_000L) != null }
+            val offsets = offsetsSample?.value
+            val transfer = live(LiveField.TRANSFER_CASE)?.toInt()
             val row = mapOf(
                 "android_utc" to Instant.ofEpochMilli(wall).toString(),
                 "gps_utc" to fix?.utcMs?.let { Instant.ofEpochMilli(it).toString() },
@@ -360,7 +370,26 @@ class DashboardRuntime private constructor(private val app: Application) {
                 "gps_horizontal_accuracy_m" to rawFix?.horizontalAccuracyM,
                 "gps_vertical_accuracy_m" to rawFix?.verticalAccuracyM,
                 "gps_speed_accuracy_mps" to rawFix?.speedAccuracyMps,
-                "gps_fix_age_ms" to rawFix?.let { (s.elapsedMs - it.elapsedNanos / 1_000_000L).takeIf { age -> age >= 0L } }
+                "gps_fix_age_ms" to rawFix?.let { (s.elapsedMs - it.elapsedNanos / 1_000_000L).takeIf { age -> age >= 0L } },
+                "transfer_case_status_code" to transfer,
+                "transfer_case_status" to transfer?.let(::transferCaseLabel),
+                "transfer_case_low_range_ratio" to live(LiveField.LOW_RANGE_RATIO),
+                "steering_angle_deg" to analog?.frontWheelDeg,
+                "steering_wheel_angle_deg" to analog?.steeringWheelDeg,
+                "steering_angle_raw" to analog?.steeringRaw,
+                "longitudinal_acceleration_mps2" to analog?.longitudinalMps2,
+                "lateral_acceleration_mps2" to analog?.lateralMps2,
+                "yaw_rate_deg_per_s" to analog?.yawDegPerSecond,
+                "longitudinal_acceleration_raw" to analog?.longitudinalRaw,
+                "lateral_acceleration_raw" to analog?.lateralRaw,
+                "yaw_rate_raw" to analog?.yawRaw,
+                "longitudinal_acceleration_offset_mps2" to offsets?.longitudinalMps2,
+                "lateral_acceleration_offset_mps2" to offsets?.lateralMps2,
+                "yaw_rate_offset_deg_per_s" to offsets?.yawDegPerSecond,
+                "abs_analog_data_hex" to analog?.data?.let(::dataHex),
+                "abs_offsets_data_hex" to offsets?.data?.let(::dataHex),
+                "abs_analog_age_ms" to motionSample?.let { s.elapsedMs - it.measuredAtMs },
+                "abs_offsets_age_ms" to offsetsSample?.let { s.elapsedMs - it.measuredAtMs }
             ) + logOnlyFields.associate { field -> requireNotNull(field.logOnlyColumn) to live(field) }
             val line = TripLogSchema.line(row)
             log.write(line)

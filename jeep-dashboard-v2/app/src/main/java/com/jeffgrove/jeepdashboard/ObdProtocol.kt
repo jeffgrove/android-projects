@@ -2,7 +2,7 @@ package com.jeffgrove.jeepdashboard
 
 import java.util.Locale
 
-/** Dashboard values; PID null denotes a verified V1 read-only DID. */
+/** Dashboard values; PID null denotes a read-only UDS DID. */
 enum class LiveField(
     val label: String,
     val pid: Int?,
@@ -15,7 +15,9 @@ enum class LiveField(
     GEAR("Gear", null, 1, 1000),
     COOLANT("Coolant Temp", 0x05, 1, 2500),
     INTAKE("Intake Air Temp", 0x0F, 1, 2500),
-    OUTSIDE("Outside Temp", 0x46, 1, 10000),
+    OUTSIDE("Outside Temp", null, 5, 10000),
+    TRANSFER_CASE("Transfer Case", null, 1, 1500),
+    LOW_RANGE_RATIO("Low Range Ratio", null, 2, 30_000),
     LOAD("Engine Load", 0x04, 1, 1000),
     THROTTLE("Absolute Throttle", 0x11, 1, 1000),
     VOLTAGE("Battery Voltage", 0x42, 2, 10000),
@@ -24,7 +26,7 @@ enum class LiveField(
     RELATIVE_THROTTLE("Relative Throttle", 0x45, 1, 1000),
 
     // Standard PID telemetry; supported readings may also appear on the Data
-    // or Fuel Data page. No new enhanced DIDs.
+    // or Fuel Data page.
     OIL_TEMP("Engine Oil Temp", 0x5C, 1, 30_000, "engine_oil_temp_f"),
     FUEL_LEVEL("Fuel Level", 0x2F, 1, 30_000, "fuel_level_pct"),
     FUEL_RATE("Fuel Rate", 0x5E, 2, 1000, "fuel_rate_gal_per_hr"),
@@ -42,12 +44,13 @@ enum class LiveField(
     LONG_FUEL_TRIM_1("Long-Term Fuel Trim Bank 1", 0x07, 1, 30_000, "long_term_fuel_trim_bank1_pct"),
     LONG_FUEL_TRIM_2("Long-Term Fuel Trim Bank 2", 0x09, 1, 30_000, "long_term_fuel_trim_bank2_pct"),
     CATALYST_TEMP_1("Catalyst Temp Bank 1", 0x3C, 2, 30_000, "catalyst_temp_bank1_sensor1_f"),
-    CATALYST_TEMP_2("Catalyst Temp Bank 2", 0x3D, 2, 30_000, "catalyst_temp_bank2_sensor1_f");
+    CATALYST_TEMP_2("Catalyst Temp Bank 2", 0x3D, 2, 30_000, "catalyst_temp_bank2_sensor1_f"),
+    PCM_OUTSIDE("PCM Outside Temp", 0x46, 1, 30_000, "pcm_outside_air_temp_f");
 
     val logOnly: Boolean get() = logOnlyColumn != null
     val backgroundPoll: Boolean get() = logOnly && intervalMs > 1000L
     val freshnessMs: Long get() = when (this) {
-        SPEED, RPM, GEAR -> 3500L
+        SPEED, RPM, GEAR, TRANSFER_CASE -> 3500L
         FUEL_RATE, ACTUAL_TORQUE, ENGINE_RUNTIME -> 2500L
         else -> intervalMs + 5000L
     }
@@ -55,7 +58,10 @@ enum class LiveField(
     fun numeric(raw: Int): Double = when (this) {
         RPM -> raw / 4.0
         SPEED -> raw / 1.609344
-        COOLANT, INTAKE, OUTSIDE, TRANSMISSION, OIL_TEMP -> raw * 1.8 - 40
+        COOLANT, INTAKE, PCM_OUTSIDE, TRANSMISSION, OIL_TEMP -> raw * 1.8 - 40
+        OUTSIDE -> raw - 40.0 // IPC AMB_TEMP_AVG_F, provisional
+        TRANSFER_CASE -> raw.toDouble()
+        LOW_RANGE_RATIO -> raw / 1000.0
         LOAD, THROTTLE, RELATIVE_THROTTLE, FUEL_LEVEL, ACCELERATOR_PEDAL -> raw * 100.0 / 255
         FUEL_RATE -> raw * 0.05 / 3.785411784 // liters/hour to US gallons/hour
         ENGINE_RUNTIME -> raw.toDouble()
@@ -75,7 +81,7 @@ enum class LiveField(
         get() = when (this) {
             SPEED -> "mph"
             RPM -> "rpm"
-            COOLANT, INTAKE, OUTSIDE, TRANSMISSION, OIL_TEMP, CATALYST_TEMP_1, CATALYST_TEMP_2 -> "f"
+            COOLANT, INTAKE, OUTSIDE, PCM_OUTSIDE, TRANSMISSION, OIL_TEMP, CATALYST_TEMP_1, CATALYST_TEMP_2 -> "f"
             LOAD, THROTTLE, RELATIVE_THROTTLE, FUEL_LEVEL, ACCELERATOR_PEDAL,
             ACTUAL_TORQUE, REQUESTED_TORQUE, SHORT_FUEL_TRIM_1, SHORT_FUEL_TRIM_2,
             LONG_FUEL_TRIM_1, LONG_FUEL_TRIM_2 -> "%"
@@ -86,13 +92,15 @@ enum class LiveField(
             IGNITION_TIMING -> "deg"
             VOLTAGE -> "v"
             OIL -> "psi"
-            GEAR -> ""
+            GEAR, TRANSFER_CASE, LOW_RANGE_RATIO -> ""
         }
 
     fun formatNumber(value: Double?): String {
         if (value == null || !value.isFinite()) return "—"
         if (this == GEAR) return gearLabel(value.toInt()) ?: "—"
+        if (this == TRANSFER_CASE) return transferCaseLabel(value.toInt())
         val format = when (this) {
+            LOW_RANGE_RATIO -> "%.3f"
             SPEED, LOAD, THROTTLE, RELATIVE_THROTTLE, VOLTAGE, BAROMETRIC_PRESSURE, MANIFOLD_PRESSURE, IGNITION_TIMING -> "%.1f"
             else -> "%.0f"
         }
@@ -207,6 +215,34 @@ object ObdProtocol {
         val mask = unsigned(data)
         return (1..32).filter { mask and (1 shl (32 - it)) != 0 }
             .map { base + it }.toSet()
+    }
+
+    /** Strict block length, ECU, service and identifier checks. */
+    fun jeepBlock(reply: String, did: JeepDid): DidBlockReply {
+        var negative: Int? = null
+        for (p in payloads(reply, did.responseId)) {
+            if (p.size == 3 && p[0] == 0x7F && p[1] == 0x22) {
+                negative = p[2]
+                if (negative != 0x78) return DidBlockReply(negativeCode = negative)
+            }
+            if (p.size == did.dataLength + 3 && p[0] == 0x62 &&
+                p[1] == (did.identifier shr 8) && p[2] == (did.identifier and 0xFF)) {
+                return DidBlockReply(data = p.drop(3))
+            }
+        }
+        return DidBlockReply(negativeCode = negative)
+    }
+
+    fun jeepScalar(reply: String, did: JeepDid): TransmissionReply {
+        val block = jeepBlock(reply, did)
+        val data = block.data ?: return TransmissionReply(negativeCode = block.negativeCode)
+        val raw = when (did) {
+            JeepDid.OUTSIDE -> data[1].takeIf { it != 0xFF }
+            JeepDid.TRANSFER_STATUS -> data[0].takeIf { it != 0xFF }
+            JeepDid.LOW_RANGE_RATIO -> unsigned(data).takeIf { it in 1..0xFFFE }
+            else -> error("Not a scalar DID")
+        }
+        return TransmissionReply(raw)
     }
 
     /** V1 read-only DIDs, with replies validated against ECU and identifier. */

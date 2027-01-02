@@ -54,7 +54,7 @@ class ObdBluetooth(context: Context) {
 
 /**
  * Single outstanding request, on one background worker.
- * All vehicle requests are read-only Mode 01 or the verified V1 TCM DID.
+ * All vehicle requests are read-only Mode 01, Mode 03/07 or service 22.
  */
 class ObdSession(private val socket: BluetoothSocket) : Closeable {
     private val closed = AtomicBoolean(false)
@@ -122,7 +122,7 @@ class ObdSession(private val socket: BluetoothSocket) : Closeable {
         command("ATZ", 10)
         val identification = command("ATI")
         for (cmd in listOf(
-            "ATE0", "ATL0", "ATS1", "ATH1", "ATD0",
+            "ATE0", "ATL0", "ATS1", "ATH1", "ATD0", "ATAL",
             "ATM0", "ATSP6", "ATCAF1", "ATCFC1", "ATFCSM0",
             "ATCRA", "ATSH7DF"
         )) setting(cmd)
@@ -152,7 +152,36 @@ class ObdSession(private val socket: BluetoothSocket) : Closeable {
         return command(String.format(Locale.US, "01%02X", pid))
     }
 
+    fun readJeepDid(did: JeepDid): String {
+        // Match the explicit addressing and ISO-TP flow control observed in JScan.
+        // Restore functional Mode 01/03/07 settings after every request.
+        val tx = String.format(Locale.US, "%03X", did.requestId)
+        val rx = String.format(Locale.US, "%03X", did.responseId)
+        setting("ATSH$tx")
+        // These two TCM replies are single-frame and use ordinary addressing.
+        if (did.requestId == 0x7E1) {
+            val reply = command(did.request)
+            setting("ATSH7DF")
+            return reply
+        }
+        setting("ATCRA$rx")
+        setting("ATFCSH$tx")
+        setting("ATFCSD300000")
+        setting("ATFCSM1")
+        val reply = command(did.request)
+        setting("ATFCSM0")
+        setting("ATCRA")
+        setting("ATSH7DF")
+        return reply
+    }
+
     fun readDid(field: LiveField): String {
+        when (field) {
+            LiveField.OUTSIDE -> return readJeepDid(JeepDid.OUTSIDE)
+            LiveField.TRANSFER_CASE -> return readJeepDid(JeepDid.TRANSFER_STATUS)
+            LiveField.LOW_RANGE_RATIO -> return readJeepDid(JeepDid.LOW_RANGE_RATIO)
+            else -> Unit
+        }
         val (header, request) = when (field) {
             LiveField.TRANSMISSION -> "7E1" to "2204FE"
             LiveField.GEAR -> "7E1" to "225503"

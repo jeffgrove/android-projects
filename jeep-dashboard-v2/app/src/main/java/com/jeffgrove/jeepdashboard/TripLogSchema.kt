@@ -30,7 +30,15 @@ object TripLogSchema {
         "long_term_fuel_trim_bank1_pct", "long_term_fuel_trim_bank2_pct",
         "catalyst_temp_bank1_sensor1_f", "catalyst_temp_bank2_sensor1_f",
         "trip_speed_mph", "speed_source", "gps_horizontal_accuracy_m", "gps_vertical_accuracy_m",
-        "gps_speed_accuracy_mps", "gps_fix_age_ms"
+        "gps_speed_accuracy_mps", "gps_fix_age_ms",
+        // v2.20: preserve the complete v2.19 Full prefix and Simple schema.
+        "pcm_outside_air_temp_f",
+        "transfer_case_status_code", "transfer_case_status", "transfer_case_low_range_ratio",
+        "steering_angle_deg", "steering_wheel_angle_deg", "steering_angle_raw",
+        "longitudinal_acceleration_mps2", "lateral_acceleration_mps2", "yaw_rate_deg_per_s",
+        "longitudinal_acceleration_raw", "lateral_acceleration_raw", "yaw_rate_raw",
+        "longitudinal_acceleration_offset_mps2", "lateral_acceleration_offset_mps2", "yaw_rate_offset_deg_per_s",
+        "abs_analog_data_hex", "abs_offsets_data_hex", "abs_analog_age_ms", "abs_offsets_age_ms"
     )
 
     private val legacyNames = mapOf(
